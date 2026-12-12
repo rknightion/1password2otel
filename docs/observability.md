@@ -1,6 +1,6 @@
 # Observability
 
-`1password2otel` ships a generated [Grafana Schema V2 dashboard](../dashboards/1password2otel.json) (`grafana/build_dashboard.py`), [Prometheus alert rules](../alerts/rules/1password2otel.yaml) with `promtool` unit tests, and Weaver-generated [metric documentation](telemetry.md).
+`1password2otel` ships a generated [Grafana Schema V2 dashboard](https://github.com/rknightion/1password2otel/blob/main/dashboards/1password2otel.json) (`grafana/build_dashboard.py`), [Prometheus alert rules](https://github.com/rknightion/1password2otel/blob/main/alerts/rules/1password2otel.yaml) with `promtool` unit tests, and Weaver-generated [metric documentation](telemetry.md).
 
 ## Quiet account vs broken pipeline
 

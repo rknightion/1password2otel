@@ -1,0 +1,27 @@
+# Weekly GHCR retention. Keeps every stable release forever, the newest 10 RCs,
+# and 7 days of main-<sha> edge images; sweeps orphaned cosign signatures and
+# stale buildcache layers.
+name: ghcr-cleanup
+
+on:
+  schedule:
+    - cron: "53 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Report what would be deleted without deleting it."
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  prune:
+    permissions:
+      contents: read
+      packages: write # delete package versions
+    uses: rknightion/.github/.github/workflows/ghcr-cleanup.yml@6df4ef367477cfa9b13a1a181c76237a71ec0c42 # v1.50.0
+    with:
+      packages: "1password2otel"
+      # Scheduled runs prune for real; a manual dispatch defaults to dry-run.
+      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run || false }}

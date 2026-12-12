@@ -1,0 +1,85 @@
+name: grafana-sync
+
+# Syncs the generated Grafana Schema V2 dashboard into m7kni/gc-gitsync-m7kni
+# using a short-lived OpenBao GitHub App token (never a stored PAT).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dashboards/1password2otel.json'
+      - 'dashboards/_folder.json'
+      - 'grafana/**'
+      - '.github/workflows/grafana-sync.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: grafana-sync
+  cancel-in-progress: false
+
+jobs:
+  dashboards:
+    name: publish dashboard to GitSync
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # exchanged for a tailnet identity and a scoped GitSync write token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Mint a scoped GitSync token
+        id: bao
+        uses: rknightion/.github/.github/actions/broker-token@6df4ef367477cfa9b13a1a181c76237a71ec0c42 # v1.50.0
+        with:
+          permission-set: gitsync
+          role: gitsync-1password2otel
+          tailscale-client-id: ${{ secrets.TS_WIF_CLIENT_ID }}
+          tailscale-audience: ${{ secrets.TS_WIF_AUDIENCE }}
+
+      - name: Check out the GitSync repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: m7kni/gc-gitsync-m7kni
+          token: ${{ steps.bao.outputs.token }}
+          path: gitsync
+          persist-credentials: false
+
+      - name: Copy the generated dashboard into place
+        run: |
+          set -euo pipefail
+          mkdir -p gitsync/grafana/1password2otel
+          cp dashboards/1password2otel.json gitsync/grafana/1password2otel/1password2otel.json
+          cp dashboards/_folder.json gitsync/grafana/1password2otel/_folder.json
+
+      - name: Commit and push
+        working-directory: gitsync
+        env:
+          GITSYNC_TOKEN: ${{ steps.bao.outputs.token }}
+        run: |
+          set -euo pipefail
+          trap 'git remote set-url origin https://github.com/m7kni/gc-gitsync-m7kni.git' EXIT
+          git remote set-url origin "https://x-access-token:${GITSYNC_TOKEN}@github.com/m7kni/gc-gitsync-m7kni.git"
+          git add -- grafana/1password2otel/1password2otel.json grafana/1password2otel/_folder.json
+          if git diff --cached --quiet; then
+            echo "dashboard already matches the stack source"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Sync 1password2otel dashboard from ${GITHUB_REPOSITORY}@${GITHUB_SHA}" -- \
+            grafana/1password2otel/1password2otel.json \
+            grafana/1password2otel/_folder.json
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            echo "push rejected (attempt ${attempt}) - rebasing onto origin/main"
+            git pull --rebase origin main
+          done
+          echo "::error::could not push dashboard to gc-gitsync-m7kni after 3 attempts"
+          exit 1
