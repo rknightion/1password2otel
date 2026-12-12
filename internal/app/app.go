@@ -1,0 +1,369 @@
+// Package app composes 1password2otel's runtime lifecycle, preflight checks,
+// and bounded backfill execution.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/rknightion/1password2otel/internal/checkpoint"
+	"github.com/rknightion/1password2otel/internal/config"
+	"github.com/rknightion/1password2otel/internal/events"
+	"github.com/rknightion/1password2otel/internal/health"
+	"github.com/rknightion/1password2otel/internal/onepassword"
+	"github.com/rknightion/1password2otel/internal/otlp"
+	"github.com/rknightion/1password2otel/internal/poller"
+	"github.com/rknightion/1password2otel/internal/telemetry"
+)
+
+// BuildInfo carries compile-time release metadata.
+type BuildInfo struct {
+	Version string
+	Commit  string
+	Date    string
+}
+
+// Run starts the continuous poller daemon using cfgPath until SIGINT/SIGTERM or ctx cancellation.
+func Run(ctx context.Context, cfgPath string, build BuildInfo, logger *slog.Logger) error {
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}
+
+	resolved, err := config.LoadFile(cfgPath)
+	if err != nil {
+		return err
+	}
+
+	runCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	fp := checkpoint.Fingerprint(resolved.Config.OnePassword.Region, resolved.Secrets.OAuthClientID)
+	store, err := checkpoint.Open(resolved.Config.State.Directory, fp, resolved.Config.State.MaxDedupEntries)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cErr := store.Close(); cErr != nil {
+			logger.Warn("failed to close checkpoint lock", "error", cErr.Error())
+		}
+	}()
+
+	metrics, err := telemetry.New(runCtx, telemetry.Config{
+		Region:          resolved.Config.OnePassword.Region,
+		Build:           telemetry.BuildMetadata{Version: build.Version, Commit: build.Commit, Date: build.Date},
+		MetricsEndpoint: resolved.MetricsEndpoint,
+		Compression:     resolved.Config.OTLP.Compression,
+		Timeout:         resolved.Config.OTLP.Timeout.Std(),
+		Interval:        resolved.Config.OTLP.MetricsInterval.Std(),
+		Headers:         resolved.Headers,
+		AuthHeader:      resolved.Secrets.OTLPAuthHeader,
+		StartTime:       time.Now().UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if sErr := metrics.Shutdown(shutCtx); sErr != nil {
+			logger.Warn("metrics shutdown completed with error", "error", sErr.Error())
+		}
+	}()
+
+	client, err := buildOnePasswordClient(resolved, build, metrics)
+	if err != nil {
+		return err
+	}
+
+	logExporter, err := otlp.NewLogExporter(otlp.LogExporterConfig{
+		Endpoint:    resolved.LogsEndpoint,
+		Compression: resolved.Config.OTLP.Compression,
+		Timeout:     resolved.Config.OTLP.Timeout.Std(),
+		BatchSize:   resolved.Config.OTLP.BatchSize,
+		Headers:     resolved.Headers,
+		AuthHeader:  resolved.Secrets.OTLPAuthHeader,
+		Version:     build.Version,
+		Metrics:     metrics,
+		Logger:      logger,
+	})
+	if err != nil {
+		return err
+	}
+
+	proc := buildProcessor(resolved)
+	p, err := poller.New(poller.Config{
+		Interval:             resolved.Config.Polling.Interval.Std(),
+		InitialLookback:      resolved.Config.Polling.InitialLookback.Std(),
+		Overlap:              resolved.Config.Polling.Overlap.Std(),
+		LateIndexMargin:      resolved.Config.Polling.LateIndexMargin.Std(),
+		MaxPageSize:          resolved.Config.Polling.MaxPageSize,
+		MaxPagesPerSlice:     resolved.Config.Polling.MaxPagesPerSlice,
+		CatchupSliceDuration: resolved.Config.Polling.CatchupSliceDuration.Std(),
+		Logger:               logger,
+	}, client, proc, store, logExporter, metrics)
+	if err != nil {
+		return err
+	}
+
+	var healthSrv *health.Server
+	if resolved.Config.Admin.Listen != "" {
+		healthSrv, err = health.Start(resolved.Config.Admin.Listen, build.Version)
+		if err != nil {
+			return err
+		}
+		logger.Info("health endpoint listening", "addr", healthSrv.Addr(), "path", "/healthz")
+		defer func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = healthSrv.Shutdown(shutCtx)
+		}()
+	}
+
+	logger.Info("1password2otel ready",
+		"version", build.Version,
+		"region", resolved.Config.OnePassword.Region,
+		"scope_mode", resolved.Config.Scope.Mode,
+		"strip_pii", resolved.Config.Privacy.StripPII,
+		"actor_id_mode", resolved.Config.Privacy.ActorIDMode,
+		"emit_actor_hmac", resolved.Config.Privacy.EmitActorHMAC,
+	)
+
+	return p.Run(runCtx)
+}
+
+// CheckReport is the redacted diagnostic output emitted by CheckConfig.
+type CheckReport struct {
+	ConfigValid   bool                               `json:"config_valid"`
+	Region        string                             `json:"region"`
+	BaseURL       string                             `json:"base_url"`
+	ScopeMode     string                             `json:"scope_mode"`
+	StripPII      bool                               `json:"strip_pii"`
+	ActorIDMode   string                             `json:"actor_id_mode"`
+	LiveChecked   bool                               `json:"live_checked"`
+	OAuthScope    string                             `json:"oauth_scope,omitempty"`
+	HasNextPage   bool                               `json:"has_next_page,omitempty"`
+	RateLimit     *onepassword.RateLimit             `json:"rate_limit,omitempty"`
+	SchemaSummary *onepassword.RedactedSchemaSummary `json:"schema_summary,omitempty"`
+}
+
+// CheckConfig validates cfgPath offline and optionally performs a read-only
+// live connectivity and schema check without acquiring checkpoint.lock.
+func CheckConfig(
+	ctx context.Context,
+	cfgPath string,
+	build BuildInfo,
+	live bool,
+	lookback time.Duration,
+	maxPageSize int,
+	dumpRedactedSchema bool,
+) (CheckReport, error) {
+	resolved, err := config.LoadFile(cfgPath)
+	if err != nil {
+		return CheckReport{}, err
+	}
+
+	rep := CheckReport{
+		ConfigValid: true,
+		Region:      resolved.Config.OnePassword.Region,
+		BaseURL:     resolved.BaseURL,
+		ScopeMode:   resolved.Config.Scope.Mode,
+		StripPII:    resolved.Config.Privacy.StripPII,
+		ActorIDMode: resolved.Config.Privacy.ActorIDMode,
+	}
+	if !live {
+		return rep, nil
+	}
+
+	if maxPageSize <= 0 {
+		if dumpRedactedSchema {
+			maxPageSize = 100
+		} else {
+			maxPageSize = 1
+		}
+	}
+	if lookback <= 0 {
+		lookback = resolved.Config.Polling.InitialLookback.Std()
+	}
+
+	tm, err := onepassword.NewTokenManager(onepassword.TokenManagerConfig{
+		BaseURL:      resolved.BaseURL,
+		ClientID:     resolved.Secrets.OAuthClientID,
+		ClientSecret: resolved.Secrets.OAuthClientSecret,
+		UserAgent:    userAgent(build.Version),
+		HTTPClient:   &http.Client{Timeout: 15 * time.Second},
+	})
+	if err != nil {
+		return CheckReport{}, err
+	}
+
+	_, info, err := tm.Token(ctx)
+	if err != nil {
+		return CheckReport{}, err
+	}
+	if !info.HasScope(onepassword.RequiredScope) {
+		return CheckReport{}, fmt.Errorf("oauth token missing required scope %q (got %q)", onepassword.RequiredScope, info.Scope)
+	}
+
+	client, err := onepassword.NewClient(onepassword.ClientConfig{
+		BaseURL:    resolved.BaseURL,
+		AccountID:  resolved.Config.OnePassword.AccountID,
+		UserAgent:  userAgent(build.Version),
+		HTTPClient: &http.Client{Timeout: resolved.Config.Polling.RequestTimeout.Std()},
+		Tokens:     tm,
+	})
+	if err != nil {
+		return CheckReport{}, err
+	}
+
+	start := time.Now().UTC().Add(-lookback)
+	resp, err := client.ListAuditEvents(ctx, onepassword.ListAuditEventsRequest{
+		MaxPageSize: maxPageSize,
+		StartTime:   &start,
+	})
+	if err != nil {
+		return CheckReport{}, err
+	}
+
+	rep.LiveChecked = true
+	rep.OAuthScope = info.Scope
+	rep.HasNextPage = resp.NextPageToken != ""
+	rl := resp.RateLimit
+	rep.RateLimit = &rl
+	if dumpRedactedSchema {
+		summary, sErr := onepassword.SummarizeRedactedSchema(resp.Results)
+		if sErr != nil {
+			return CheckReport{}, sErr
+		}
+		rep.SchemaSummary = &summary
+	}
+	return rep, nil
+}
+
+// Healthcheck probes the configured loopback admin.listen/healthz endpoint.
+func Healthcheck(ctx context.Context, cfgPath string) error {
+	resolved, err := config.LoadFile(cfgPath)
+	if err != nil {
+		return err
+	}
+	return health.Probe(ctx, resolved.Config.Admin.Listen)
+}
+
+// Backfill replays a bounded historical [since, before] window using an
+// ephemeral in-memory dedup set without touching checkpoint.json.
+func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, before time.Time, logger *slog.Logger) (poller.BackfillSummary, error) {
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}
+	if !since.Before(before) {
+		return poller.BackfillSummary{}, errors.New("backfill: --since must be earlier than --before")
+	}
+	resolved, err := config.LoadFile(cfgPath)
+	if err != nil {
+		return poller.BackfillSummary{}, err
+	}
+
+	client, err := buildOnePasswordClient(resolved, build, nil)
+	if err != nil {
+		return poller.BackfillSummary{}, err
+	}
+	logExporter, err := otlp.NewLogExporter(otlp.LogExporterConfig{
+		Endpoint:    resolved.LogsEndpoint,
+		Compression: resolved.Config.OTLP.Compression,
+		Timeout:     resolved.Config.OTLP.Timeout.Std(),
+		BatchSize:   resolved.Config.OTLP.BatchSize,
+		Headers:     resolved.Headers,
+		AuthHeader:  resolved.Secrets.OTLPAuthHeader,
+		Version:     build.Version,
+		Logger:      logger,
+	})
+	if err != nil {
+		return poller.BackfillSummary{}, err
+	}
+	p, err := poller.New(poller.Config{
+		MaxPageSize:          resolved.Config.Polling.MaxPageSize,
+		MaxPagesPerSlice:     resolved.Config.Polling.MaxPagesPerSlice,
+		CatchupSliceDuration: resolved.Config.Polling.CatchupSliceDuration.Std(),
+		Logger:               logger,
+	}, client, buildProcessor(resolved), nil, logExporter, nil)
+	if err != nil {
+		return poller.BackfillSummary{}, err
+	}
+	return p.Backfill(ctx, since, before)
+}
+
+func buildOnePasswordClient(resolved *config.Resolved, build BuildInfo, metrics *telemetry.Metrics) (*onepassword.Client, error) {
+	tm, err := onepassword.NewTokenManager(onepassword.TokenManagerConfig{
+		BaseURL:      resolved.BaseURL,
+		ClientID:     resolved.Secrets.OAuthClientID,
+		ClientSecret: resolved.Secrets.OAuthClientSecret,
+		UserAgent:    userAgent(build.Version),
+		HTTPClient:   &http.Client{Timeout: 15 * time.Second},
+		OnRefresh: func(result, statusClass string) {
+			if metrics != nil {
+				ctx := context.Background()
+				metrics.RecordOAuthRefresh(ctx, result)
+				metrics.RecordPollRequest(ctx, "oauth_token", statusClass)
+			}
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return onepassword.NewClient(onepassword.ClientConfig{
+		BaseURL:    resolved.BaseURL,
+		AccountID:  resolved.Config.OnePassword.AccountID,
+		UserAgent:  userAgent(build.Version),
+		HTTPClient: &http.Client{Timeout: resolved.Config.Polling.RequestTimeout.Std()},
+		Tokens:     tm,
+		OnRequest: func(statusClass string, rl onepassword.RateLimit) {
+			if metrics != nil {
+				ctx := context.Background()
+				metrics.RecordPollRequest(ctx, "audit_events", statusClass)
+				if rl.Present {
+					metrics.SetRateLimitRemaining("audit_events", rl.Remaining)
+				}
+			}
+		},
+	})
+}
+
+func buildProcessor(resolved *config.Resolved) *events.Processor {
+	return events.NewProcessor(events.ProcessorConfig{
+		Mode:                   resolved.Config.Scope.Mode,
+		AccountAlias:           resolved.Config.OnePassword.AccountAlias,
+		ClientID:               resolved.Secrets.OAuthClientID,
+		Vaults:                 resolved.Config.Scope.Vaults,
+		ServiceAccounts:        resolved.Config.Scope.ServiceAccounts,
+		IncludeSALifecycle:     resolved.Config.Scope.IncludeSALifecycle(),
+		ControlPlaneCategories: resolved.Config.Scope.ControlPlaneCategories,
+		IgnoreSelfOAuth:        resolved.Config.Scope.IgnoreSelfOAuth(),
+		StripPII:               resolved.Config.Privacy.StripPII,
+		ActorIDMode:            resolved.Config.Privacy.ActorIDMode,
+		EmitActorHMAC:          resolved.Config.Privacy.EmitActorHMAC,
+		HMACKey:                resolved.Secrets.HMACKey,
+	})
+}
+
+func userAgent(v string) string {
+	if v == "" {
+		return "1password2otel/dev"
+	}
+	return "1password2otel/" + v
+}
+
+// MarshalIndentedJSON encodes v as pretty-printed JSON with a trailing newline.
+func MarshalIndentedJSON(v any) ([]byte, error) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}

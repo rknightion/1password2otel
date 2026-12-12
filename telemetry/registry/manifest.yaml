@@ -1,0 +1,5 @@
+# Weaver registry for telemetry emitted by 1password2otel. Run `just semconv` after editing.
+file_format: definition_manifest/2.0
+name: 1password2otel
+description: Operational metrics and bounded metric attributes emitted by 1password2otel.
+schema_url: https://github.com/rknightion/1password2otel/telemetry/0.1.0

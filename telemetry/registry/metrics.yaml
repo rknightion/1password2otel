@@ -1,0 +1,219 @@
+groups:
+  - id: metric.1password2otel.build_info
+    type: metric
+    metric_name: onepassword2otel.build_info
+    stability: development
+    brief: "Constant 1 build-info gauge carrying version, commit, and Go runtime version off the metrics Resource."
+    instrument: gauge
+    unit: "{info}"
+    attributes:
+      - ref: version
+        requirement_level: required
+      - ref: commit
+        requirement_level: required
+      - ref: go_version
+        requirement_level: required
+
+  - id: metric.1password2otel.process.start_time
+    type: metric
+    metric_name: onepassword2otel.process.start_time
+    stability: development
+    brief: "Unix epoch timestamp when the poller process started (cold-start alert fallback)."
+    instrument: gauge
+    unit: "s"
+
+  - id: metric.1password2otel.poll.last_success.timestamp
+    type: metric
+    metric_name: onepassword2otel.poll.last_success.timestamp
+    stability: development
+    brief: "Unix epoch timestamp of the last completed HTTP 200 poll cycle, including 0-event quiet polls."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: region
+        requirement_level: required
+
+  - id: metric.1password2otel.poll.duration
+    type: metric
+    metric_name: onepassword2otel.poll.duration
+    stability: development
+    brief: "End-to-end wall-clock duration of each poll cycle."
+    instrument: histogram
+    unit: "s"
+    attributes:
+      - ref: result
+        requirement_level: required
+
+  - id: metric.1password2otel.poll.requests
+    type: metric
+    metric_name: onepassword2otel.poll.requests
+    stability: development
+    brief: "Upstream 1Password API HTTP requests by logical endpoint and status class."
+    instrument: counter
+    unit: "{request}"
+    attributes:
+      - ref: endpoint
+        requirement_level: required
+      - ref: status_class
+        requirement_level: required
+
+  - id: metric.1password2otel.ratelimit.remaining
+    type: metric
+    metric_name: onepassword2otel.ratelimit.remaining
+    stability: development
+    brief: "Last observed RateLimit-Remaining header reported by the 1Password API."
+    instrument: gauge
+    unit: "{request}"
+    attributes:
+      - ref: endpoint
+        requirement_level: required
+
+  - id: metric.1password2otel.checkpoint.timestamp
+    type: metric
+    metric_name: onepassword2otel.checkpoint.timestamp
+    stability: development
+    brief: "Unix epoch timestamp of last_event_insert_time (activity recency, not pipeline health)."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: region
+        requirement_level: required
+
+  - id: metric.1password2otel.stream.caught_up
+    type: metric
+    metric_name: onepassword2otel.stream.caught_up
+    stability: development
+    brief: "1 when the latest poll completed cleanly with next_page_token empty and all batches acknowledged, else 0."
+    instrument: gauge
+    unit: "{state}"
+    attributes:
+      - ref: region
+        requirement_level: required
+
+  - id: metric.1password2otel.pagination.resets
+    type: metric
+    metric_name: onepassword2otel.pagination.resets
+    stability: development
+    brief: "Count of mid-slice pagination token resets and adaptive catch-up slice halvings."
+    instrument: counter
+    unit: "{reset}"
+    attributes:
+      - ref: reason
+        requirement_level: required
+
+  - id: metric.1password2otel.retention.gaps
+    type: metric
+    metric_name: onepassword2otel.retention.gaps
+    stability: development
+    brief: "Count of times scan_watermark fell older than 1Password's 120-day retention window and was clamped."
+    instrument: counter
+    unit: "{gap}"
+
+  - id: metric.1password2otel.events.fetched
+    type: metric
+    metric_name: onepassword2otel.events.fetched
+    stability: development
+    brief: "Deduplicated raw upstream audit events fetched by bounded category."
+    instrument: counter
+    unit: "{event}"
+    attributes:
+      - ref: category
+        requirement_level: required
+
+  - id: metric.1password2otel.events.emitted
+    type: metric
+    metric_name: onepassword2otel.events.emitted
+    stability: development
+    brief: "Audit events emitted and acknowledged by the OTLP log backend."
+    instrument: counter
+    unit: "{event}"
+    attributes:
+      - ref: category
+        requirement_level: required
+      - ref: action_group
+        requirement_level: required
+      - ref: actor_type
+        requirement_level: required
+      - ref: outcome
+        requirement_level: required
+
+  - id: metric.1password2otel.automation.usage
+    type: metric
+    metric_name: onepassword2otel.automation.usage
+    stability: development
+    brief: "Automation vault and service-account item read/write counts by configured aliases."
+    instrument: counter
+    unit: "{event}"
+    attributes:
+      - ref: vault_alias
+        requirement_level: required
+      - ref: principal_alias
+        requirement_level: required
+      - ref: action_group
+        requirement_level: required
+
+  - id: metric.1password2otel.events.excluded
+    type: metric
+    metric_name: onepassword2otel.events.excluded
+    stability: development
+    brief: "Deduplicated upstream events dropped by scope or noise filters, by reason and category."
+    instrument: counter
+    unit: "{event}"
+    attributes:
+      - ref: reason
+        requirement_level: required
+      - ref: category
+        requirement_level: required
+
+  - id: metric.1password2otel.event.ingest_lag
+    type: metric
+    metric_name: onepassword2otel.event.ingest_lag
+    stability: development
+    brief: "Poller ingestion lag (observed_time minus server insert_time) in seconds."
+    instrument: histogram
+    unit: "s"
+
+  - id: metric.1password2otel.event.client_sync_lag
+    type: metric
+    metric_name: onepassword2otel.event.client_sync_lag
+    stability: development
+    brief: "Upstream client sync delay (server insert_time minus event create_time) in seconds."
+    instrument: histogram
+    unit: "s"
+
+  - id: metric.1password2otel.export.requests
+    type: metric
+    metric_name: onepassword2otel.export.requests
+    stability: development
+    brief: "OTLP export batch requests by signal and result."
+    instrument: counter
+    unit: "{request}"
+    attributes:
+      - ref: signal
+        requirement_level: required
+      - ref: result
+        requirement_level: required
+
+  - id: metric.1password2otel.export.dropped
+    type: metric
+    metric_name: onepassword2otel.export.dropped
+    stability: development
+    brief: "Records dropped permanently due to OTLP partial rejection or HTTP 400/413 poison isolation."
+    instrument: counter
+    unit: "{record}"
+    attributes:
+      - ref: signal
+        requirement_level: required
+      - ref: reason
+        requirement_level: required
+
+  - id: metric.1password2otel.oauth.token.refresh
+    type: metric
+    metric_name: onepassword2otel.oauth.token.refresh
+    stability: development
+    brief: "OAuth 2.0 client-credentials token exchange attempts by outcome."
+    instrument: counter
+    unit: "{refresh}"
+    attributes:
+      - ref: result
+        requirement_level: required
