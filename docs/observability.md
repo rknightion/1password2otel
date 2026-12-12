@@ -18,6 +18,7 @@ Recent automation credential accesses:
 
 ```logql
 {service_name="1password2otel"}
+  | event_name="onepassword.audit.event"
   | onepassword_category="vault-item-usage"
 ```
 
@@ -25,7 +26,8 @@ Vault access, Service Account, OAuth, and policy changes:
 
 ```logql
 {service_name="1password2otel"}
-  | onepassword_category=~"vault|vault-item|service-account|oauth-app|policy|group|user"
+  | event_name="onepassword.audit.event"
+  | onepassword_category=~"^(vault|vault-item|service-account|oauth-app|policy|group|user)$"
   | onepassword_action=~".*\\.(create|delete|update|grant|revoke|export|purge|rename)$"
 ```
 
@@ -33,7 +35,8 @@ Failed or timed-out actions and sign-ins:
 
 ```logql
 {service_name="1password2otel"}
-  | onepassword_outcome_result=~"failure|timeout"
+  | event_name="onepassword.audit.event"
+  | onepassword_outcome_result=~"^(failure|timeout)$"
 ```
 
 ## Service-account quota note
