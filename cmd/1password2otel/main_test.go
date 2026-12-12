@@ -118,3 +118,29 @@ func TestRunCheckOfflineAndLiveSchemaProbe(t *testing.T) {
 		}
 	})
 }
+
+func TestRunCheckWithConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "client_id")
+	secPath := filepath.Join(dir, "client_secret")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(idPath, []byte("cid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secPath, []byte("csec\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgYAML := "onepassword:\n  region: eu\n  oauth:\n    client_id_file: " + idPath + "\n    client_secret_file: " + secPath + "\notlp:\n  endpoint: http://127.0.0.1:4318\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"check", "--config", cfgPath}, &stdout, &stderr, emptyEnv)
+	if code != 0 {
+		t.Fatalf("check --config exit = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"config_valid": true`) {
+		t.Fatalf("unexpected stdout: %s", stdout.String())
+	}
+}

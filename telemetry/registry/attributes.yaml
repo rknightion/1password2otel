@@ -1,0 +1,224 @@
+groups:
+  - id: registry.1password2otel
+    type: attribute_group
+    brief: Low-cardinality attributes recorded on 1password2otel operational metrics.
+    attributes:
+      - id: version
+        type: string
+        stability: development
+        brief: Build version carried on onepassword2otel.build_info (omitted from the metrics Resource).
+        examples: ["v0.1.0"]
+      - id: commit
+        type: string
+        stability: development
+        brief: Git commit SHA carried on onepassword2otel.build_info.
+        examples: ["a337d82"]
+      - id: go_version
+        type: string
+        stability: development
+        brief: Go toolchain version reported by runtime.Version().
+        examples: ["go1.27.5"]
+      - id: region
+        type:
+          members:
+            - id: eu
+              value: "eu"
+              brief: "1Password EU server (api.1password.eu)."
+              stability: development
+            - id: us
+              value: "us"
+              brief: "1Password US server (api.1password.com)."
+              stability: development
+            - id: ca
+              value: "ca"
+              brief: "1Password Canada server (api.1password.ca)."
+              stability: development
+            - id: ent
+              value: "ent"
+              brief: "1Password Enterprise server (api.ent.1password.com)."
+              stability: development
+        stability: development
+        brief: Configured 1Password regional API server.
+      - id: result
+        type: string
+        stability: development
+        brief: Bounded outcome classification for poll cycles, OAuth refreshes, and OTLP exports.
+        examples: ["ok"]
+      - id: endpoint
+        type:
+          members:
+            - id: audit_events
+              value: "audit_events"
+              brief: "Events API v3 audit-events list endpoint."
+              stability: development
+            - id: oauth_token
+              value: "oauth_token"
+              brief: "OAuth 2.0 client-credentials token endpoint."
+              stability: development
+        stability: development
+        brief: Logical 1Password upstream API endpoint class.
+      - id: status_class
+        type:
+          members:
+            - id: ok_2xx
+              value: "2xx"
+              brief: "HTTP 2xx success response."
+              stability: development
+            - id: bad_request_400
+              value: "400"
+              brief: "HTTP 400 Bad Request (including expired page_token)."
+              stability: development
+            - id: unauthorized_401
+              value: "401"
+              brief: "Unrecovered HTTP 401 Unauthorized."
+              stability: development
+            - id: forbidden_403
+              value: "403"
+              brief: "Unrecovered HTTP 403 Forbidden (permission_denied or WAF)."
+              stability: development
+            - id: rate_limited_429
+              value: "429"
+              brief: "HTTP 429 Too Many Requests."
+              stability: development
+            - id: server_error_5xx
+              value: "5xx"
+              brief: "HTTP 5xx upstream server error."
+              stability: development
+            - id: network
+              value: "network"
+              brief: "Transport, DNS, TLS, or timeout error before HTTP response."
+              stability: development
+            - id: expired_token_retry
+              value: "expired_token_retry"
+              brief: "Routine 401 or empty-body 403 recovered by a single token refresh."
+              stability: development
+        stability: development
+        brief: Bounded upstream HTTP response classification.
+      - id: reason
+        type: string
+        stability: development
+        brief: Bounded code-defined reason for exclusions, pagination resets, or export drops.
+        examples: ["self_oauth_noise"]
+      - id: category
+        type: string
+        stability: development
+        brief: Documented 1Password Events API v3 category clamped to known categories or 'other'.
+        examples: ["vault-item-usage"]
+      - id: action_group
+        type:
+          members:
+            - id: item_read
+              value: "item_read"
+              brief: "Vault item reads, reveals, copies, fills, exports, and broker reads."
+              stability: development
+            - id: item_write
+              value: "item_write"
+              brief: "Vault item creates, updates, edits, deletes, restores, and purges."
+              stability: development
+            - id: vault_access
+              value: "vault_access"
+              brief: "Vault permission grants, updates, revocations, and default policies."
+              stability: development
+            - id: vault_admin
+              value: "vault_admin"
+              brief: "Vault lifecycle creates, updates, deletes, exports, and purges."
+              stability: development
+            - id: service_account
+              value: "service_account"
+              brief: "Service account, credential broker, and machine identity lifecycle."
+              stability: development
+            - id: sign_in
+              value: "sign_in"
+              brief: "Sign-in evaluations and user lockouts."
+              stability: development
+            - id: oauth_admin
+              value: "oauth_admin"
+              brief: "OAuth application, grant, and API access token events."
+              stability: development
+            - id: policy_admin
+              value: "policy_admin"
+              brief: "Account, policy, SSO, MFA, and Duo settings changes."
+              stability: development
+            - id: user_group_admin
+              value: "user_group_admin"
+              brief: "User, group, invitation, and device management events."
+              stability: development
+            - id: other
+              value: "other"
+              brief: "Any other event action folded to preserve bounded cardinality."
+              stability: development
+        stability: development
+        brief: Closed 10-value action grouping for bounded metric cardinality.
+      - id: actor_type
+        type:
+          members:
+            - id: service_account
+              value: "service_account"
+              brief: "1Password Service Account actor."
+              stability: development
+            - id: user
+              value: "user"
+              brief: "Human user actor."
+              stability: development
+            - id: oauth_app
+              value: "oauth_app"
+              brief: "OAuth 2.0 application actor."
+              stability: development
+            - id: system
+              value: "system"
+              brief: "1Password internal system actor."
+              stability: development
+            - id: other
+              value: "other"
+              brief: "Any other actor type."
+              stability: development
+        stability: development
+        brief: Closed actor-type classification.
+      - id: outcome
+        type:
+          members:
+            - id: success
+              value: "success"
+              brief: "The audited action succeeded."
+              stability: development
+            - id: failure
+              value: "failure"
+              brief: "The audited action failed."
+              stability: development
+            - id: timeout
+              value: "timeout"
+              brief: "The audited action timed out."
+              stability: development
+            - id: report
+              value: "report"
+              brief: "Informational report outcome."
+              stability: development
+            - id: unknown
+              value: "unknown"
+              brief: "Missing or unrecognised outcome."
+              stability: development
+        stability: development
+        brief: Closed event outcome classification.
+      - id: vault_alias
+        type: string
+        stability: development
+        brief: Configured static vault alias (capped at 32 entries) or 'other' / 'out_of_scope'.
+        examples: ["automation"]
+      - id: principal_alias
+        type: string
+        stability: development
+        brief: Configured static service-account alias (capped at 32 entries) or 'other'.
+        examples: ["host-a-sa"]
+      - id: signal
+        type:
+          members:
+            - id: logs
+              value: "logs"
+              brief: "OTLP/HTTP protobuf logs signal."
+              stability: development
+            - id: metrics
+              value: "metrics"
+              brief: "OTLP/HTTP protobuf metrics signal."
+              stability: development
+        stability: development
+        brief: OTLP telemetry signal class.

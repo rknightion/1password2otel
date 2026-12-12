@@ -1,0 +1,273 @@
+package poller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/rknightion/1password2otel/internal/checkpoint"
+	"github.com/rknightion/1password2otel/internal/events"
+	"github.com/rknightion/1password2otel/internal/onepassword"
+	"github.com/rknightion/1password2otel/internal/otlp"
+)
+
+type stubEventsClient struct {
+	fn func(ctx context.Context, req onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error)
+}
+
+func (s *stubEventsClient) ListAuditEvents(ctx context.Context, req onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+	return s.fn(ctx, req)
+}
+
+type stubLogSink struct {
+	records []*events.LogRecord
+	failErr error
+}
+
+func (s *stubLogSink) ExportBatch(_ context.Context, records []*events.LogRecord) (otlp.ExportResult, error) {
+	if s.failErr != nil {
+		return otlp.ExportResult{}, s.failErr
+	}
+	s.records = append(s.records, records...)
+	return otlp.ExportResult{Accepted: records}, nil
+}
+
+func rawEventJSON(id string, insertTime time.Time, category, action, vaultID, vaultType string) json.RawMessage {
+	payload := map[string]any{
+		"id":          id,
+		"create_time": insertTime.Add(-2 * time.Second).UTC().Format(time.RFC3339Nano),
+		"insert_time": insertTime.UTC().Format(time.RFC3339Nano),
+		"category":    category,
+		"action":      action,
+		"actor":       map[string]any{"type": "service-account", "id": "SA_1"},
+		"targets": []map[string]any{
+			{"type": "vault", "id": vaultID, "vault": map[string]any{"id": vaultID, "type": vaultType}},
+			{"type": "vault-item", "id": "ITEM_1", "vault_item": map[string]any{"id": "ITEM_1", "version": 1}},
+		},
+		"outcome": map[string]any{"result": "success"},
+	}
+	b, _ := json.Marshal(payload)
+	return b
+}
+
+func TestPollerQuietAccount48HoursNoReplayLoop(t *testing.T) {
+	dir := t.TempDir()
+	st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "CID_1"), 1000)
+	if err != nil {
+		t.Fatalf("checkpoint.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	evTime := now.Add(-10 * time.Minute)
+	allEvents := []struct {
+		ts  time.Time
+		raw json.RawMessage
+	}{
+		{evTime, rawEventJSON("EVT_ALLOW", evTime, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U")},
+		{evTime.Add(time.Second), rawEventJSON("EVT_EXCL", evTime.Add(time.Second), "vault-item-usage", "vault-item.fetch", "V_PERS", "P")},
+	}
+
+	client := &stubEventsClient{
+		fn: func(_ context.Context, req onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			var out []json.RawMessage
+			for _, item := range allEvents {
+				if req.StartTime != nil && !item.ts.After(*req.StartTime) {
+					continue
+				}
+				if req.EndTime != nil && !item.ts.Before(*req.EndTime) {
+					continue
+				}
+				out = append(out, item.raw)
+			}
+			return onepassword.ListAuditEventsResponse{
+				Results:    out,
+				ServerTime: now,
+			}, nil
+		},
+	}
+
+	sink := &stubLogSink{}
+	proc := events.NewProcessor(events.ProcessorConfig{
+		Mode:   "scoped",
+		Vaults: map[string]string{"V_AUTO": "automation"},
+	})
+	p, err := New(Config{
+		Interval:             time.Minute,
+		InitialLookback:      time.Hour,
+		Overlap:              5 * time.Minute,
+		LateIndexMargin:      2 * time.Minute,
+		MaxPageSize:          100,
+		MaxPagesPerSlice:     10,
+		CatchupSliceDuration: time.Hour,
+		Clock:                func() time.Time { return now },
+	}, client, proc, st, sink, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Simulate 48 hours of quiet polls (every hour).
+	for step := 0; step < 48; step++ {
+		if err := p.PollOnce(context.Background()); err != nil {
+			t.Fatalf("PollOnce step %d: %v", step, err)
+		}
+		now = now.Add(time.Hour)
+	}
+
+	if len(sink.records) != 1 || sink.records[0].EventID != "EVT_ALLOW" {
+		t.Fatalf("emitted records = %d, want exactly 1 (EVT_ALLOW)", len(sink.records))
+	}
+	// scan_watermark must have tracked forward across quiet hours while dedup stayed pruned (0 entries).
+	if st.DedupSize() != 0 {
+		t.Fatalf("expected quiet-period dedup to prune cleanly to 0, got %d", st.DedupSize())
+	}
+	if !st.LastEventInsertTime().Equal(evTime.Add(time.Second)) {
+		t.Fatalf("LastEventInsertTime = %s, want %s", st.LastEventInsertTime(), evTime.Add(time.Second))
+	}
+}
+
+func TestPollerOTLPOutageBlocksWatermarkUntilRecovery(t *testing.T) {
+	dir := t.TempDir()
+	st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "CID_1"), 1000)
+	if err != nil {
+		t.Fatalf("checkpoint.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	evTime := now.Add(-3 * time.Minute)
+	ev := rawEventJSON("EVT_1", evTime, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U")
+
+	client := &stubEventsClient{
+		fn: func(_ context.Context, _ onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			return onepassword.ListAuditEventsResponse{
+				Results:    []json.RawMessage{ev},
+				ServerTime: now,
+			}, nil
+		},
+	}
+
+	sink := &stubLogSink{failErr: errors.New("otlp 503")}
+	proc := events.NewProcessor(events.ProcessorConfig{Mode: "tenant"})
+	p, err := New(Config{
+		InitialLookback:      10 * time.Minute,
+		Overlap:              5 * time.Minute,
+		LateIndexMargin:      2 * time.Minute,
+		MaxPageSize:          100,
+		MaxPagesPerSlice:     10,
+		CatchupSliceDuration: time.Hour,
+		Clock:                func() time.Time { return now },
+	}, client, proc, st, sink, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// First poll fails on OTLP 503: scan_watermark must remain at initial_lookback (now - 10m).
+	if err := p.PollOnce(context.Background()); err == nil {
+		t.Fatalf("expected PollOnce to fail during OTLP outage")
+	}
+	if !st.ScanWatermark().Equal(now.Add(-10 * time.Minute)) {
+		t.Fatalf("scan_watermark advanced during OTLP failure: %s", st.ScanWatermark())
+	}
+
+	// OTLP recovers: next poll delivers EVT_1 and advances scan_watermark.
+	sink.failErr = nil
+	if err := p.PollOnce(context.Background()); err != nil {
+		t.Fatalf("PollOnce after recovery: %v", err)
+	}
+	if len(sink.records) != 1 || sink.records[0].EventID != "EVT_1" {
+		t.Fatalf("expected EVT_1 delivered after recovery, got %d", len(sink.records))
+	}
+	if !st.ScanWatermark().Equal(now.Add(-2 * time.Minute)) {
+		t.Fatalf("scan_watermark after recovery = %s, want %s", st.ScanWatermark(), now.Add(-2*time.Minute))
+	}
+}
+
+func TestPollerAdaptiveSliceHalvingOnPageToken400AndBackfill(t *testing.T) {
+	dir := t.TempDir()
+	st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "CID_1"), 1000)
+	if err != nil {
+		t.Fatalf("checkpoint.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+	st.ForceScanWatermark(now.Add(-4 * time.Hour))
+
+	evTS := now.Add(-3 * time.Hour)
+	expiredOnce := false
+	client := &stubEventsClient{
+		fn: func(_ context.Context, req onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			if req.PageToken == "tok-expire" && !expiredOnce {
+				expiredOnce = true
+				return onepassword.ListAuditEventsResponse{}, &onepassword.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_argument",
+				}
+			}
+			inWindow := (req.StartTime == nil || evTS.After(*req.StartTime)) &&
+				(req.EndTime == nil || evTS.Before(*req.EndTime))
+			if !expiredOnce && req.PageToken == "" {
+				return onepassword.ListAuditEventsResponse{
+					Results:       []json.RawMessage{rawEventJSON("EVT_SLICE", evTS, "vault-item-usage", "vault-item.fetch", "V1", "U")},
+					NextPageToken: "tok-expire",
+					ServerTime:    now,
+				}, nil
+			}
+			var results []json.RawMessage
+			if inWindow {
+				results = []json.RawMessage{rawEventJSON("EVT_SLICE", evTS, "vault-item-usage", "vault-item.fetch", "V1", "U")}
+			}
+			return onepassword.ListAuditEventsResponse{
+				Results:    results,
+				ServerTime: now,
+			}, nil
+		},
+	}
+
+	sink := &stubLogSink{}
+	proc := events.NewProcessor(events.ProcessorConfig{Mode: "tenant"})
+	p, err := New(Config{
+		Overlap:              5 * time.Minute,
+		LateIndexMargin:      2 * time.Minute,
+		MaxPageSize:          100,
+		MaxPagesPerSlice:     10,
+		CatchupSliceDuration: time.Hour,
+		Clock:                func() time.Time { return now },
+	}, client, proc, st, sink, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// First PollOnce hits 400 on page_token and halves sliceDuration from 1h to 30m.
+	if err := p.PollOnce(context.Background()); err == nil {
+		t.Fatalf("expected page_token 400 error on first attempt")
+	}
+	if p.sliceDuration != 30*time.Minute {
+		t.Fatalf("sliceDuration = %s, want 30m", p.sliceDuration)
+	}
+
+	// Second PollOnce drains cleanly without duplicating EVT_SLICE!
+	if err := p.PollOnce(context.Background()); err != nil {
+		t.Fatalf("PollOnce after slice halving: %v", err)
+	}
+	if len(sink.records) != 1 {
+		t.Fatalf("delivered = %d, want 1 deduplicated event", len(sink.records))
+	}
+
+	// Backfill runs ephemerally without modifying checkpoint watermark.
+	wmBefore := st.ScanWatermark()
+	bfSummary, err := p.Backfill(context.Background(), now.Add(-3*time.Hour-5*time.Minute), now.Add(-2*time.Hour-5*time.Minute))
+	if err != nil {
+		t.Fatalf("Backfill: %v", err)
+	}
+	if bfSummary.Slices != 1 || bfSummary.Emitted != 1 {
+		t.Fatalf("Backfill summary = %+v", bfSummary)
+	}
+	if !st.ScanWatermark().Equal(wmBefore) {
+		t.Fatalf("Backfill mutated checkpoint watermark: %s -> %s", wmBefore, st.ScanWatermark())
+	}
+}
