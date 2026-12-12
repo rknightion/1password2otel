@@ -629,26 +629,27 @@ func MetricsResourceAttributes(envRaw string) []attribute.KeyValue {
 }
 
 // LogsResourceAttributes returns OTel Resource attributes for the logs pipeline,
-// including service.name and service.version.
+// including service.name and the binary's own service.version (taking precedence
+// over any service.version in OTEL_RESOURCE_ATTRIBUTES).
 func LogsResourceAttributes(version, envRaw string) []attribute.KeyValue {
 	parsed := ParseResourceAttributesEnv(envRaw)
 	out := make([]attribute.KeyValue, 0, len(parsed)+2)
 	hasServiceName := false
-	hasServiceVersion := false
+	v := strings.TrimSpace(version)
 	for _, kv := range parsed {
+		if kv.Key == "service.version" && v != "" {
+			continue
+		}
 		if kv.Key == "service.name" {
 			hasServiceName = true
-		}
-		if kv.Key == "service.version" {
-			hasServiceVersion = true
 		}
 		out = append(out, kv)
 	}
 	if !hasServiceName {
 		out = append(out, attribute.String("service.name", serviceName))
 	}
-	if !hasServiceVersion && strings.TrimSpace(version) != "" {
-		out = append(out, attribute.String("service.version", strings.TrimSpace(version)))
+	if v != "" {
+		out = append(out, attribute.String("service.version", v))
 	}
 	return out
 }
