@@ -125,19 +125,41 @@ jobs:
     with:
       enforce: true
 
+  semconv-check:
+    name: semconv-check
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.59.0"
+      - name: Verify Weaver semconv artifacts
+        run: just semconv-check </dev/null
+
   ci-success:
     name: ci-success
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
     permissions: {}
-    needs: [changes, build-test, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
+    needs: [changes, build-test, semconv-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
     steps:
       - name: Require each gate or its explicit skip
         env:
           CHANGES: ${{ needs.changes.result }}
           APP: ${{ needs.changes.outputs.app }}
           BUILD_TEST: ${{ needs.build-test.result }}
+          SEMCONV_CHECK: ${{ needs.semconv-check.result }}
           LINT: ${{ needs.lint.result }}
           GOVULNCHECK: ${{ needs.govulncheck.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
@@ -165,6 +187,7 @@ jobs:
             pr_expected=success
           fi
           require_result build-test "$BUILD_TEST" "$build_expected"
+          require_result semconv-check "$SEMCONV_CHECK" "$build_expected"
           require_result lint "$LINT" success
           require_result govulncheck "$GOVULNCHECK" success
           require_result privacy-sweep "$PRIVACY_SWEEP" "$pr_expected"

@@ -1,0 +1,31 @@
+services:
+  1password2otel:
+    image: ghcr.io/rknightion/1password2otel:main
+    container_name: 1password2otel
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    stop_grace_period: 30s
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    environment:
+      TZ: UTC
+      GOGC: "100"
+      GOMEMLIMIT: 128MiB
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=production
+    volumes:
+      - ./config.yaml:/etc/1password2otel/config.yaml:ro
+      - ./secrets:/run/secrets:ro
+      - ./state:/var/lib/1password2otel:rw
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/1password2otel", "healthcheck", "--config", "/etc/1password2otel/config.yaml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

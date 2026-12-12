@@ -1,0 +1,59 @@
+# Reference configuration for 1password2otel.
+# All values below are synthetic. Store secrets in 0400 files or environment
+# variables (never inline in YAML).
+
+onepassword:
+  region: eu                        # Required: eu | us | ca | ent
+  account_id: "-"                   # "-" for token's own account, or pinned 26-char account ID
+  account_alias: "org-prod"         # Optional static low-cardinality alias (<= 64 chars)
+  oauth:
+    client_id_file: /run/secrets/op_oauth_client_id
+    client_secret_file: /run/secrets/op_oauth_client_secret
+
+polling:
+  interval: 60s
+  initial_lookback: 1h              # Clamped <= 120d (2880h)
+  overlap: 5m
+  late_index_margin: 2m
+  max_page_size: 1000
+  max_pages_per_slice: 50
+  catchup_slice_duration: 1h
+  request_timeout: 30s
+
+scope:
+  mode: tenant                      # tenant (default: all events) | scoped (fail-closed allowlist)
+  # Optional static aliases (<= 32 entries each) for automation usage metrics
+  # and opt-in scoped filtering:
+  # vaults:
+  #   "VAULTID0000000000000000001": "automation"
+  # service_accounts:
+  #   "SAID0000000000000000000001": "host-a-sa"
+  include_service_account_lifecycle: true
+  # control_plane_categories:
+  #   - oauth-app
+  #   - policy
+  #   - sign-in
+  ignore_self_oauth_tokens: true
+
+privacy:
+  strip_pii: false                  # false (default: full SIEM logs) | true (minimal allowlist)
+  actor_id_mode: raw                # raw | hmac | omit
+  emit_actor_hmac: true             # Emit onepassword.actor.hmac ("h1:<32-hex>") alongside actor.id
+  hmac_key_file: /run/secrets/op_hmac_key
+
+state:
+  directory: /var/lib/1password2otel
+  max_dedup_entries: 250000
+
+otlp:
+  endpoint: https://otlp.example.com/otlp
+  compression: gzip                 # gzip | none
+  timeout: 15s
+  batch_size: 128
+  metrics_interval: 30s
+  auth:
+    basic_username_file: /run/secrets/otlp_user
+    basic_password_file: /run/secrets/otlp_password
+
+admin:
+  listen: 127.0.0.1:8080            # Loopback-only /healthz (set "disabled" to turn off)

@@ -1,0 +1,56 @@
+name: Publish
+
+# Publishes multi-arch :main container images to GHCR on pushes to main.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-container
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    name: Resolve build metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: meta
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(git show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Publish multi-arch container image
+    needs: metadata
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      security-events: write
+    uses: rknightion/.github/.github/workflows/container-publish.yml@41b53d78ad8142acf49daaca75bff262ff923e7a # v1.49.1
+    with:
+      checkout-ref: ${{ needs.metadata.outputs.commit }}
+      image-licenses: Apache-2.0
+      dockerfile: Dockerfile
+      sbom: true
+      sign: true
+      trivy: true
+      trivy-ignore-unfixed: true
+      provenance: true
+      build-args: |
+        VERSION=main
+        COMMIT=${{ needs.metadata.outputs.commit }}
+        DATE=${{ needs.metadata.outputs.build_date }}
