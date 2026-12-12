@@ -12,7 +12,7 @@ Collect **all available Events API v3 data by default** (`scope.mode: tenant`, `
 
 Export structured logs and operational metrics directly over **OTLP/HTTP protobuf** using **synchronous export-before-checkpoint-commit** so local disk stores only a tiny atomic checkpoint (`scan_watermark`, `last_event_insert_time`, `client_fingerprint`, and salted overlap deduplication hashes) and zero audit event payloads. Support authenticated direct OTLP endpoints (for end-to-end Loki 200 ACK durability) as well as unauthenticated local collectors.
 
-Status: Phase 0 bootstrap (read-only live wire-shape probe ready; Phase 1 poller follows live wire verification).
+Status: Phase 0 bootstrap and EU wire-shape probe complete; Phase 1 poller implementation next.
 
 ## Context and alternatives
 
@@ -31,7 +31,7 @@ Keep CLI startup in `cmd/1password2otel`, composition in `internal/app`, strict 
 2. **Time-sliced polling & quiet-account advancement**: `start_time` and `end_time` filter strictly exclusively on server-side `insert_time` (nanosecond RFC 3339 precision). Separate `scan_watermark` (query cursor) from `last_event_insert_time` (activity recency). Advance `scan_watermark` safely on empty polls using `server_time - late_index_margin` (`2m`) so quiet periods move forward cleanly without triggering 24-hour dedup replay loops. On backlogs > 1 hour, step in bounded `[slice_start, slice_end]` slices (`end_time` set, halving adaptively on `max_pages` or `page_token` `400` expiry) and advance `scan_watermark` across all raw events only after `next_page_token == ""` completes cleanly. Anchor dedup eviction strictly to `scan_watermark - overlap` and hash both allowed and excluded event IDs over the overlap window so overlap re-scans count each event once.
 3. **Full-data default with opt-in scope & privacy controls**:
    - Default (`scope.mode: tenant`, `privacy.strip_pii: false`): emit all available 1Password event fields (actor details, location/IP, device, client, OS, user agent, session, targets, and diff) into OTLP logs while enforcing Loki metadata byte/entry bounds (max 60 KiB metadata bytes, <=100 metadata entries; rich variable objects such as `diff` stay structured in the JSON log body when needed).
-   - Opt-in `scope.mode: scoped`: ordered 6-step fail-closed filter (self-OAuth noise -> Personal/Employee vault hard deny across all targets -> `scope.vaults` / `scope.service_accounts` match -> optional service-account lifecycle -> `scope.control_plane_categories` -> drop `unclassified`), counting every exclusion in `events.excluded`.
+   - Opt-in `scope.mode: scoped`: ordered 6-step fail-closed filter (self-OAuth noise matching `actor.type == "oauth-app" && action == "api-access-token.api.create" && actor.id == client_id` -> Personal/Employee vault hard deny when any target has `vault.type == "P"` -> `scope.vaults` / `scope.service_accounts` match across `targets[].vault.id` and `actor.type == "service-account"` -> optional service-account lifecycle -> `scope.control_plane_categories` -> drop `unclassified`), counting every exclusion in `events.excluded`.
    - Opt-in `privacy.strip_pii: true`: structurally discards names, emails, IPs, coordinates, device names, user agents, session IDs, and `diff` values in memory.
    - Day-1 keyed HMAC-SHA256 (`privacy.actor_id_mode: raw | hmac | omit`, secret key file >=32 bytes mode `0400`): produces `"h1:" + hex(hmac_sha256(key, "actor:" + id)[:16])`.
 4. **Synchronous OTLP export & Loki safety**:

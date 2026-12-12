@@ -1,6 +1,6 @@
 # 1Password Events API v3 evidence
 
-Verified 12 December 2026 from official 1Password documentation and OpenAPI 3.1.0 specifications. No live tenant queries have been executed yet.
+Verified 12 December 2026 from official 1Password documentation, OpenAPI 3.1.0 specifications, and a read-only schema probe against `https://api.1password.eu`.
 
 ## Pinned specifications and documentation
 
@@ -48,13 +48,24 @@ Use the same base URL for OAuth token exchange (`POST /v1/oauth/token`) and audi
 - OAuth API rate limits (shared across `/token`, `/introspect`, `/revoke`): **60 req/min** and **3,600 req/hour** per OAuth app; **600 req/min** and **36,000 req/hour** per account (`429` `slow_down` + `Retry-After`).
 - Vault and item titles are client-side end-to-end encrypted and are not returned by the Events API.
 
-## Open questions for Phase 0 live probe
+## Verified wire contract (EU read-only probe, 12 December 2026)
 
-Run `1password2otel check --live --dump-redacted-schema` against a real account (with explicit owner approval) to confirm these six undocumented wire details before locking Phase 1 decoders and Weaver enums:
+Confirmed via `1password2otel check --live --region eu --dump-redacted-schema` against `https://api.1password.eu`:
 
-1. Exact `actor.type` wire string for Service Accounts (`Actor.type` is typed only as `string` in OpenAPI).
-2. Exact `targets[]` layout on `vault-item-usage` events (separate `{type: "vault", id}` target vs nested `vault_item.vault_id`).
-3. Exact `vault.type` code for Employee / Personal vaults (shared user-created vaults use `"U"`).
-4. Upstream result sort order across pages and observed `page_token` behaviour.
-5. Whether `POST /v1/oauth/token` emits `api-access-token.api.create` on each 15-minute exchange and which field carries `client_id`.
-6. Empirical confirmation of whether denied/throttled Service Account item reads emit any v3 audit event.
+1. **`actor.type` values**: Observed `"user"`, `"service-account"`, and `"oauth-app"`.
+   - `"user"` and `"service-account"` carry `actor.{id, type, name, email}` and full `context.{account, client, device, location, origin, os, session, user_agent}`.
+   - `"oauth-app"` carries `actor.{id, type, linked_account}` (no `name`/`email`) and a minimal `context.{account, location, origin}` (with `location.ip_address` only; no `client`, `device`, `os`, `session`, or `user_agent`).
+2. **`vault-item-usage` target layout**: Events carry two separate `targets[]` entries - `{type: "vault", vault: {id, type, type_description}}` and `{type: "vault-item", vault_item: {id, version}}`. `vault_item` does not nest `vault_id`.
+3. **`targets[].vault.type` and `type_description` codes**:
+   - `"E"` - `"everyone"` (shared Everyone vault)
+   - `"G"` - `"generated-passwords"`
+   - `"P"` - `"personal/employee"` (personal/Employee vault; hard-denied by `scope.mode: scoped`)
+   - `"S"` - `"system"`
+   - `"U"` - `"user-created"` (user-created shared vault)
+4. **Result sort order**: Pages return events in strictly ascending `insert_time` order (oldest first within each page).
+5. **Self-OAuth token events**: Each `POST /v1/oauth/token` call emits an audit event with `category: "access-token"`, `action: "api-access-token.api.create"`, `context.origin: "API Token Service"`, `actor.type: "oauth-app"`, `actor.id == <oauth_client_id>`, and target `{type: "api-access-token", api_access_token: {subject_type: "client", subject_id: <oauth_client_id>, token_hash: <64-char sha256 hex>}}`. Self-OAuth filtering matches deterministically on `actor.type == "oauth-app"`, `action == "api-access-token.api.create"`, and `actor.id == configured client_id`.
+6. **Additional observed target types**: `account` (`domain`, `id`, `name`, `state`, `state_description`, `type`, `type_description` - e.g. state `"A"`/`"active"`, `"R"`/`"registered"`; type `"B"`/`"business"`), `delegated-session`, `device`, `group`, `oauth-application`, `report`, `sign-in`, `user`.
+
+## Remaining empirical check
+
+- Denied or rate-limited Service Account item reads were not observed during the read-only probe; verify whether failed Service Account reads emit `outcome.result: "failure"` events if a denial occurs in production or during an approved test.

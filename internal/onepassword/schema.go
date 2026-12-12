@@ -24,16 +24,22 @@ type RedactedSchemaSummary struct {
 // safeEnumPaths enumerates ONLY bounded structural vocabulary paths whose
 // string values are safe to report during a redacted schema probe.
 var safeEnumPaths = map[string]struct{}{
-	"category":                {},
-	"action":                  {},
-	"actor.type":              {},
-	"context.origin":          {},
-	"diff.type":               {},
-	"outcome.result":          {},
-	"outcome.reason":          {},
-	"targets[].type":          {},
-	"targets[].vault.type":    {},
-	"targets[].sign_in.stage": {},
+	"category":                                {},
+	"action":                                  {},
+	"actor.type":                              {},
+	"context.origin":                          {},
+	"diff.type":                               {},
+	"outcome.result":                          {},
+	"outcome.reason":                          {},
+	"targets[].type":                          {},
+	"targets[].vault.type":                    {},
+	"targets[].vault.type_description":        {},
+	"targets[].account.state":                 {},
+	"targets[].account.state_description":     {},
+	"targets[].account.type":                  {},
+	"targets[].account.type_description":      {},
+	"targets[].api_access_token.subject_type": {},
+	"targets[].sign_in.stage":                 {},
 }
 
 // SummarizeRedactedSchema inspects raw Events API v3 event JSON objects and
