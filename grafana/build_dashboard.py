@@ -67,6 +67,27 @@ def loki_query(expr: str, ref_id: str = "A", max_lines: int = 200) -> dict[str, 
     }
 
 
+def loki_metric_query(expr: str, ref_id: str = "A", legend: str = "") -> dict[str, Any]:
+    return {
+        "kind": "PanelQuery",
+        "spec": {
+            "hidden": False,
+            "query": {
+                "datasource": {"name": "${ds_loki}"},
+                "group": "loki",
+                "kind": "DataQuery",
+                "spec": {
+                    "expr": expr,
+                    "legendFormat": legend,
+                    "queryType": "range",
+                },
+                "version": "v0",
+            },
+            "refId": ref_id,
+        },
+    }
+
+
 def stat_panel(
     panel_id: int,
     title: str,
@@ -271,6 +292,9 @@ def build_folder() -> dict[str, Any]:
 
 
 def build_dashboard() -> dict[str, Any]:
+    vault_fmt = "{{if .onepassword_vault_alias}}{{.onepassword_vault_alias}}{{else}}{{.onepassword_vault_type_description}}{{end}}"
+    actor_fmt = "{{if .onepassword_actor_name}}{{.onepassword_actor_name}}{{else}}{{.onepassword_actor_id}}{{end}}"
+
     elements: dict[str, Any] = {
         # --- Tab 1: Pipeline Health & Completeness ---
         "panel-1": stat_panel(
@@ -321,7 +345,7 @@ def build_dashboard() -> dict[str, Any]:
             4,
             "Exported records dropped",
             "Records permanently dropped due to OTLP PartialSuccess or HTTP 400/413 poison isolation in range.",
-            "sum(increase(onepassword2otel_export_dropped_total[$__range]))",
+            'sum(increase(onepassword2otel_export_dropped_total[$__range])) or on() (0 * count(onepassword2otel_poll_last_success_timestamp_seconds{region=~"$region"}))',
             "short",
             thresholds=[
                 {"color": "green", "value": None},
@@ -411,7 +435,48 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        # --- Tab 2: Automation & Security Activity ---
+        "panel-19": timeseries_panel(
+            19,
+            "OAuth token refreshes, pagination resets, and retention gaps",
+            "Routine 15-minute OAuth token exchanges alongside mid-slice pagination resets and 120-day retention gaps.",
+            [
+                prom_query(
+                    "sum by (result) (increase(onepassword2otel_oauth_token_refresh_total[$__rate_interval]))",
+                    "A",
+                    "oauth refresh: {{result}}",
+                ),
+                prom_query(
+                    "sum by (reason) (increase(onepassword2otel_pagination_resets_total[$__rate_interval]))",
+                    "B",
+                    "pagination reset: {{reason}}",
+                ),
+                prom_query(
+                    "sum(increase(onepassword2otel_retention_gaps_total[$__rate_interval]))",
+                    "C",
+                    "retention gaps",
+                ),
+            ],
+            "short",
+        ),
+        "panel-20": timeseries_panel(
+            20,
+            "Poll cycle duration p50 / p95",
+            "End-to-end wall-clock poll cycle duration across upstream fetches, OTLP exports, and checkpoint commits.",
+            [
+                prom_query(
+                    "histogram_quantile(0.50, sum by (le) (rate(onepassword2otel_poll_duration_seconds_bucket[$__rate_interval])))",
+                    "A",
+                    "p50",
+                ),
+                prom_query(
+                    "histogram_quantile(0.95, sum by (le) (rate(onepassword2otel_poll_duration_seconds_bucket[$__rate_interval])))",
+                    "B",
+                    "p95",
+                ),
+            ],
+            "s",
+        ),
+        # --- Tab 2: Credentials & Security ---
         "panel-11": stat_panel(
             11,
             "Service-account reads (1h proxy)",
@@ -451,12 +516,12 @@ def build_dashboard() -> dict[str, Any]:
         "panel-14": timeseries_panel(
             14,
             "Automation item usage by principal and action",
-            "Item read and write activity grouped by configured principal_alias and action_group.",
+            "Item read and write activity grouped by configured principal_alias, vault_alias, and action_group.",
             [
                 prom_query(
-                    'sum by (principal_alias, action_group) (increase(onepassword2otel_automation_usage_total{vault_alias=~"$vault_alias",principal_alias=~"$principal_alias"}[$__rate_interval]))',
+                    'sum by (principal_alias, vault_alias, action_group) (increase(onepassword2otel_automation_usage_total{vault_alias=~"$vault_alias",principal_alias=~"$principal_alias"}[$__rate_interval]))',
                     "A",
-                    "{{principal_alias}} ({{action_group}})",
+                    "{{principal_alias}} / {{vault_alias}} ({{action_group}})",
                 )
             ],
             "short",
@@ -467,7 +532,7 @@ def build_dashboard() -> dict[str, Any]:
             "Breakdown of all admitted 1Password audit events by Events API v3 category and outcome.",
             [
                 prom_query(
-                    "sum by (category, outcome) (increase(onepassword2otel_events_emitted_total[$__rate_interval]))",
+                    'sum by (category, outcome) (increase(onepassword2otel_events_emitted_total{actor_type=~"$actor_type"}[$__rate_interval]))',
                     "A",
                     "{{category}} ({{outcome}})",
                 )
@@ -477,20 +542,79 @@ def build_dashboard() -> dict[str, Any]:
         "panel-16": logs_panel(
             16,
             "Recent credential accesses (vault-item-usage)",
-            "Vault item fetches, reveals, copies, fills, and edits exported over OTLP to Loki.",
-            '{service_name="1password2otel"} | onepassword_category="vault-item-usage"',
+            "Formatted vault item fetches, reveals, copies, fills, and edits. Expand any row for full structured metadata.",
+            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category="vault-item-usage" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) vault={vault_fmt} item={{{{.onepassword_item_id}}}} client={{{{.onepassword_client_name}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
         "panel-17": logs_panel(
             17,
             "Vault permissions, service accounts, OAuth, and policy changes",
             "Control-plane mutations affecting vault ACLs, Service Accounts, OAuth apps, and security policies.",
-            '{service_name="1password2otel"} | onepassword_category=~"vault|vault-item|service-account|oauth-app|policy|group|user" | onepassword_action=~".*\\\\.(create|delete|update|grant|revoke|export|purge|rename)$"',
+            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category=~"^(vault|vault-item|service-account|oauth-app|policy|group|user)$" | onepassword_action=~".*\\\\.(create|delete|update|grant|revoke|export|purge|rename)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) category={{{{.onepassword_category}}}} vault={vault_fmt} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
         "panel-18": logs_panel(
             18,
             "Failed or timed-out actions and sign-ins",
             "All 1Password audit events with failure or timeout outcomes.",
-            '{service_name="1password2otel"} | onepassword_outcome_result=~"failure|timeout"',
+            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_outcome_result=~"^(failure|timeout)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} reason={{{{.onepassword_outcome_reason}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) ip={{{{.onepassword_location_ip_address}}}} city={{{{.onepassword_location_city}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
+        ),
+        # --- Tab 3: SIEM & Activity Breakdown ---
+        "panel-21": timeseries_panel(
+            21,
+            "Top 10 actors by audit volume",
+            "Most active human users and Service Accounts across all 1Password audit events.",
+            [
+                loki_metric_query(
+                    'topk(10, sum by (onepassword_actor_name, onepassword_actor_type) (count_over_time({service_name="1password2otel"} | event_name="onepassword.audit.event" | onepassword_actor_name!="" | onepassword_actor_type=~"^($actor_type)$" [$__auto])))',
+                    "A",
+                    "{{onepassword_actor_name}} ({{onepassword_actor_type}})",
+                )
+            ],
+            "short",
+        ),
+        "panel-22": timeseries_panel(
+            22,
+            "Top 10 clients and operating systems",
+            "Breakdown of 1Password client apps and operating systems generating audit events.",
+            [
+                loki_metric_query(
+                    'topk(10, sum by (onepassword_client_name, onepassword_os_name) (count_over_time({service_name="1password2otel"} | event_name="onepassword.audit.event" | onepassword_client_name!="" | onepassword_actor_type=~"^($actor_type)$" [$__auto])))',
+                    "A",
+                    "{{onepassword_client_name}} / {{onepassword_os_name}}",
+                )
+            ],
+            "short",
+        ),
+        "panel-23": timeseries_panel(
+            23,
+            "Top 10 source locations and IPs",
+            "Source cities and IP addresses observed on 1Password audit activity.",
+            [
+                loki_metric_query(
+                    'topk(10, sum by (onepassword_location_city, onepassword_location_ip_address) (count_over_time({service_name="1password2otel"} | event_name="onepassword.audit.event" | onepassword_location_ip_address!="" | onepassword_actor_type=~"^($actor_type)$" [$__auto])))',
+                    "A",
+                    "{{onepassword_location_city}} ({{onepassword_location_ip_address}})",
+                )
+            ],
+            "short",
+        ),
+        "panel-24": timeseries_panel(
+            24,
+            "Top 10 vault item operations",
+            "Most frequent vault-item-usage actions broken down by vault alias and vault type (bounded cardinality).",
+            [
+                loki_metric_query(
+                    'topk(10, sum by (onepassword_vault_alias, onepassword_vault_type_description, onepassword_action) (count_over_time({service_name="1password2otel"} | event_name="onepassword.audit.event" | onepassword_category="vault-item-usage" | onepassword_actor_type=~"^($actor_type)$" [$__auto])))',
+                    "A",
+                    "{{onepassword_vault_alias}} ({{onepassword_vault_type_description}}) - {{onepassword_action}}",
+                )
+            ],
+            "short",
+        ),
+        "panel-25": logs_panel(
+            25,
+            "Sign-in and delegated session activity",
+            "Sign-in evaluations and delegated session creations with client, OS, location, and outcome.",
+            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category=~"^(sign-in|user)$" | onepassword_action=~"^(sign-in\\\\..*|user\\\\.delegated-session\\\\..*)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} stage={{{{.onepassword_sign_in_stage}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) client={{{{.onepassword_client_name}}}} os={{{{.onepassword_os_name}}}} city={{{{.onepassword_location_city}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
     }
 
@@ -519,6 +643,8 @@ def build_dashboard() -> dict[str, Any]:
                                 grid_item("panel-8", 12, 0, 12, 8),
                                 grid_item("panel-9", 0, 8, 12, 8),
                                 grid_item("panel-10", 12, 8, 12, 8),
+                                grid_item("panel-19", 0, 16, 12, 8),
+                                grid_item("panel-20", 12, 16, 12, 8),
                             ],
                         ),
                     ],
@@ -542,6 +668,26 @@ def build_dashboard() -> dict[str, Any]:
                                 grid_item("panel-16", 0, 0, 24, 10),
                                 grid_item("panel-17", 0, 10, 12, 10),
                                 grid_item("panel-18", 12, 10, 12, 10),
+                            ],
+                        ),
+                    ],
+                ),
+                make_tab(
+                    "SIEM & Activity",
+                    [
+                        make_row(
+                            "Actors, clients, locations, and vault operations",
+                            [
+                                grid_item("panel-21", 0, 0, 12, 8),
+                                grid_item("panel-22", 12, 0, 12, 8),
+                                grid_item("panel-23", 0, 8, 12, 8),
+                                grid_item("panel-24", 12, 8, 12, 8),
+                            ],
+                        ),
+                        make_row(
+                            "Sign-ins and sessions",
+                            [
+                                grid_item("panel-25", 0, 0, 24, 10),
                             ],
                         ),
                     ],
@@ -621,6 +767,34 @@ def build_dashboard() -> dict[str, Any]:
                 "current": {"text": "All", "value": "$__all"},
                 "hide": "dontHide",
                 "includeAll": True,
+                "label": "Actor Type",
+                "multi": True,
+                "name": "actor_type",
+                "options": [],
+                "query": {
+                    "datasource": {"name": "${ds_prometheus}"},
+                    "group": "prometheus",
+                    "kind": "DataQuery",
+                    "spec": {
+                        "query": "label_values(onepassword2otel_events_emitted_total, actor_type)",
+                        "refId": "actor_type",
+                    },
+                    "version": "v0",
+                },
+                "refresh": "onTimeRangeChanged",
+                "regex": "",
+                "skipUrlSync": False,
+                "sort": "alphabeticalAsc",
+            },
+        },
+        {
+            "kind": "QueryVariable",
+            "spec": {
+                "allValue": ".*",
+                "allowCustomValue": True,
+                "current": {"text": "All", "value": "$__all"},
+                "hide": "dontHide",
+                "includeAll": True,
                 "label": "Vault Alias",
                 "multi": True,
                 "name": "vault_alias",
@@ -681,7 +855,7 @@ def build_dashboard() -> dict[str, Any]:
         "spec": {
             "annotations": [],
             "cursorSync": "Crosshair",
-            "description": "1Password Events API v3 audit telemetry, service-account usage proxies, and poller completeness. Generated by grafana/build_dashboard.py.",
+            "description": "1Password Events API v3 audit telemetry, service-account usage proxies, SIEM activity breakdowns, and poller completeness. Generated by grafana/build_dashboard.py.",
             "editable": True,
             "elements": elements,
             "layout": layout,
