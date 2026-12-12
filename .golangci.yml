@@ -1,0 +1,56 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - forbidigo
+    - gosec
+    - misspell
+    - unconvert
+  settings:
+    depguard:
+      rules:
+        no-testify:
+          list-mode: lax
+          files:
+            - $all
+          deny:
+            - pkg: github.com/stretchr/testify
+              desc: Use the Go standard library testing package.
+        deprecated-stdlib:
+          list-mode: lax
+          files:
+            - $all
+            - "!$test"
+          deny:
+            - pkg: io/ioutil
+              desc: Use os or io instead of deprecated io/ioutil.
+        onepassword-leaf:
+          list-mode: lax
+          files:
+            - "**/internal/onepassword/**/*.go"
+            - "!$test"
+          deny:
+            - pkg: github.com/rknightion/1password2otel/internal/otlp
+              desc: Keep internal/onepassword decoupled from OTLP export.
+            - pkg: github.com/rknightion/1password2otel/internal/checkpoint
+              desc: Keep internal/onepassword decoupled from checkpoint storage.
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^http\.DefaultClient$
+          msg: Construct an *http.Client with explicit timeouts instead of http.DefaultClient.
+  exclusions:
+    presets:
+      - common-false-positives
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters: [bodyclose, errcheck, forbidigo, gosec]
+formatters:
+  enable: [gofmt, goimports]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
