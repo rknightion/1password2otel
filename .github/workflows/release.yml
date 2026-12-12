@@ -1,0 +1,101 @@
+name: Release
+
+# Publishes signed static binaries, SBOMs, provenance, and versioned GHCR images on tagged releases.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Semver release tag to build and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    name: Resolve release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      commit: ${{ steps.meta.outputs.commit }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+    steps:
+      - name: Validate release tag
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$EVENT_TAG"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver release tag: '$tag'"
+            exit 1
+          fi
+          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.resolve.outputs.release_tag }}
+          persist-credentials: false
+
+      - id: meta
+        run: |
+          echo "commit=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(git show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    name: Release static binaries and SBOMs
+    needs: metadata
+    permissions:
+      contents: write
+      id-token: write
+      packages: write
+      attestations: write
+    uses: rknightion/.github/.github/workflows/binaries.yml@41b53d78ad8142acf49daaca75bff262ff923e7a # v1.49.1
+    with:
+      release-tag: ${{ needs.metadata.outputs.release_tag }}
+      qualify-release-tag: true
+      install-cosign: true
+      goreleaser-args: "release --clean --skip=docker"
+      pre-cmd: "go install github.com/anchore/syft/cmd/syft@v1.42.3"
+      attest-provenance: true
+
+  publish:
+    name: Release container image
+    needs: [metadata, binaries]
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      security-events: write
+    uses: rknightion/.github/.github/workflows/container-publish.yml@41b53d78ad8142acf49daaca75bff262ff923e7a # v1.49.1
+    with:
+      release-tag: ${{ needs.metadata.outputs.release_tag }}
+      checkout-ref: ${{ needs.metadata.outputs.commit }}
+      image-licenses: Apache-2.0
+      publish-branch-tags-on-prerelease: false
+      dockerfile: Dockerfile
+      sbom: true
+      sign: true
+      trivy: true
+      provenance: true
+      build-args: |
+        VERSION=${{ needs.metadata.outputs.release_tag }}
+        COMMIT=${{ needs.metadata.outputs.commit }}
+        DATE=${{ needs.metadata.outputs.build_date }}

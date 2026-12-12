@@ -94,6 +94,23 @@ mod-verify:
 vuln:
     go run golang.org/x/vuln/cmd/govulncheck@{{ govulncheck_version }} ./...
 
+# Regenerate Grafana Schema V2 dashboards from grafana/build_dashboard.py.
+[group('gen')]
+grafana:
+    python3 grafana/build_dashboard.py
+
+# Fail if committed Grafana Schema V2 dashboards drifted from grafana/build_dashboard.py.
+[group('check')]
+[no-exit-message]
+grafana-check:
+    python3 grafana/build_dashboard.py --check
+
+# Run promtool unit tests for Prometheus alert rules when promtool is installed.
+[group('check')]
+[no-exit-message]
+alerts-check:
+    promtool test rules alerts/rules/1password2otel_test.yaml
+
 # Remove build output.
 [group('build')]
 clean:
@@ -101,4 +118,8 @@ clean:
 
 # Run the local gate.
 [group('check')]
-check: fmt-check lint test mod-verify
+check: fmt-check lint test mod-verify grafana-check
+
+# Run the full CI superset (semconv-check requires a Docker daemon for otel/weaver).
+[group('check')]
+ci: check semconv-check
