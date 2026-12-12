@@ -81,6 +81,7 @@ type Client struct {
 	userAgent  string
 	httpClient *http.Client
 	tokens     *TokenManager
+	onRequest  func(statusClass string, rl RateLimit)
 }
 
 // ClientConfig configures a read-only Events API v3 Client.
@@ -90,6 +91,9 @@ type ClientConfig struct {
 	UserAgent  string
 	HTTPClient *http.Client
 	Tokens     *TokenManager
+	// OnRequest, when set, is notified for each Events API HTTP request.
+	// Recovered expired-token retries report "expired_token_retry" followed by "2xx".
+	OnRequest func(statusClass string, rl RateLimit)
 }
 
 // NewClient validates cfg and returns an Events API v3 Client.
@@ -119,6 +123,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		userAgent:  ua,
 		httpClient: hc,
 		tokens:     cfg.Tokens,
+		onRequest:  cfg.OnRequest,
 	}, nil
 }
 
@@ -138,6 +143,7 @@ func (c *Client) ListAuditEvents(ctx context.Context, req ListAuditEventsRequest
 
 	resp, err := c.doListRequest(ctx, endpoint, token)
 	if err == nil {
+		c.notifyRequest("2xx", resp.RateLimit)
 		return resp, nil
 	}
 
@@ -145,17 +151,46 @@ func (c *Client) ListAuditEvents(ctx context.Context, req ListAuditEventsRequest
 	if errors.As(err, &apiErr) && shouldRetryWithFreshToken(apiErr) {
 		freshToken, _, refreshErr := c.tokens.Refresh(ctx, token)
 		if refreshErr != nil {
+			c.notifyRequest(statusClassForCode(apiErr.StatusCode), apiErr.RateLimit)
 			return ListAuditEventsResponse{}, refreshErr
 		}
 		retryResp, retryErr := c.doListRequest(ctx, endpoint, freshToken)
 		if retryErr != nil {
+			c.notifyRequest(statusClassForError(retryErr), rateLimitFromError(retryErr))
 			return ListAuditEventsResponse{}, retryErr
 		}
+		// Recovered expired-token retry: report expired_token_retry instead of 401/403
+		// so AuthFailure alerts never false-fire on routine 15-minute token expiry.
+		c.notifyRequest("expired_token_retry", apiErr.RateLimit)
+		c.notifyRequest("2xx", retryResp.RateLimit)
 		retryResp.ExpiredTokenRetried = true
 		return retryResp, nil
 	}
 
+	c.notifyRequest(statusClassForError(err), rateLimitFromError(err))
 	return ListAuditEventsResponse{}, err
+}
+
+func (c *Client) notifyRequest(statusClass string, rl RateLimit) {
+	if c.onRequest != nil {
+		c.onRequest(statusClass, rl)
+	}
+}
+
+func statusClassForError(err error) string {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return statusClassForCode(apiErr.StatusCode)
+	}
+	return "network"
+}
+
+func rateLimitFromError(err error) RateLimit {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.RateLimit
+	}
+	return RateLimit{}
 }
 
 func shouldRetryWithFreshToken(err *APIError) bool {

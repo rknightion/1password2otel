@@ -289,3 +289,77 @@ func TestClientQueryValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestClientObserverSeparatesExpiredTokenRetryFromAuthErrors(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok","token_type":"Bearer","expires_in":900,"scope":"audit-events.view"}`))
+		case "/v3/accounts/-/audit-events":
+			n := calls.Add(1)
+			switch n {
+			case 1:
+				// Empty-body 403 -> recovered expired_token_retry
+				w.WriteHeader(http.StatusForbidden)
+			case 2:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			default:
+				// JSON 403 permission_denied -> real 403 auth failure
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"code":"permission_denied","message":"missing scope"}`))
+			}
+		}
+	}))
+	defer srv.Close()
+
+	var refreshResults []string
+	var reqClasses []string
+
+	tm, err := NewTokenManager(TokenManagerConfig{
+		BaseURL:      srv.URL,
+		ClientID:     "cid",
+		ClientSecret: "csec",
+		HTTPClient:   srv.Client(),
+		OnRefresh: func(result, _ string) {
+			refreshResults = append(refreshResults, result)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTokenManager: %v", err)
+	}
+	client, err := NewClient(ClientConfig{
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+		Tokens:     tm,
+		OnRequest: func(statusClass string, _ RateLimit) {
+			reqClasses = append(reqClasses, statusClass)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	if _, err := client.ListAuditEvents(context.Background(), ListAuditEventsRequest{MaxPageSize: 1}); err != nil {
+		t.Fatalf("first ListAuditEvents (recovered empty-403): %v", err)
+	}
+	if _, err := client.ListAuditEvents(context.Background(), ListAuditEventsRequest{MaxPageSize: 1}); err == nil {
+		t.Fatalf("second ListAuditEvents expected permission_denied error")
+	}
+
+	wantClasses := []string{"expired_token_retry", "2xx", "403"}
+	if len(reqClasses) != len(wantClasses) {
+		t.Fatalf("reqClasses = %v, want %v", reqClasses, wantClasses)
+	}
+	for i := range wantClasses {
+		if reqClasses[i] != wantClasses[i] {
+			t.Fatalf("reqClasses[%d] = %q, want %q (all: %v)", i, reqClasses[i], wantClasses[i], reqClasses)
+		}
+	}
+	if len(refreshResults) != 2 || refreshResults[0] != "ok" || refreshResults[1] != "ok" {
+		t.Fatalf("refreshResults = %v, want [ok ok]", refreshResults)
+	}
+}
