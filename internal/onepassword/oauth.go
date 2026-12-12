@@ -69,6 +69,7 @@ type TokenManager struct {
 	httpClient    *http.Client
 	clock         func() time.Time
 	refreshMargin time.Duration
+	onRefresh     func(result, statusClass string)
 
 	mu          sync.Mutex
 	cachedToken string
@@ -84,6 +85,10 @@ type TokenManagerConfig struct {
 	HTTPClient    *http.Client
 	Clock         func() time.Time
 	RefreshMargin time.Duration
+	// OnRefresh, when set, is notified after each OAuth token endpoint request.
+	// result is one of "ok", "invalid_client", "rate_limited", or "error".
+	// statusClass is one of "2xx", "400", "401", "403", "429", "5xx", or "network".
+	OnRefresh func(result, statusClass string)
 }
 
 // NewTokenManager validates cfg and builds a TokenManager.
@@ -124,6 +129,7 @@ func NewTokenManager(cfg TokenManagerConfig) (*TokenManager, error) {
 		httpClient:    hc,
 		clock:         clk,
 		refreshMargin: margin,
+		onRefresh:     cfg.OnRefresh,
 	}, nil
 }
 
@@ -182,24 +188,29 @@ func (m *TokenManager) fetchLocked(ctx context.Context) (string, TokenInfo, erro
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
+		m.notifyRefresh("error", "network")
 		return "", TokenInfo{}, fmt.Errorf("onepassword oauth: request token: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthBodyBytes+1))
 	if err != nil {
+		m.notifyRefresh("error", "network")
 		return "", TokenInfo{}, fmt.Errorf("onepassword oauth: read response: %w", err)
 	}
 	if len(body) > maxOAuthBodyBytes {
+		m.notifyRefresh("error", statusClassForCode(resp.StatusCode))
 		return "", TokenInfo{}, fmt.Errorf("onepassword oauth: response exceeded %d bytes", maxOAuthBodyBytes)
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		var oe oauthErrorResponse
 		_ = json.Unmarshal(body, &oe)
+		code := strings.TrimSpace(oe.Error)
+		m.notifyRefresh(classifyOAuthRefreshError(resp.StatusCode, code), statusClassForCode(resp.StatusCode))
 		return "", TokenInfo{}, &OAuthError{
 			StatusCode:  resp.StatusCode,
-			Code:        strings.TrimSpace(oe.Error),
+			Code:        code,
 			Description: strings.TrimSpace(oe.ErrorDescription),
 			RetryAfter:  parseRetryAfter(resp.Header.Get("Retry-After")),
 		}
@@ -207,12 +218,15 @@ func (m *TokenManager) fetchLocked(ctx context.Context) (string, TokenInfo, erro
 
 	var tr oauthTokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil {
+		m.notifyRefresh("error", "2xx")
 		return "", TokenInfo{}, fmt.Errorf("onepassword oauth: decode token response: %w", err)
 	}
 	if strings.TrimSpace(tr.AccessToken) == "" {
+		m.notifyRefresh("error", "2xx")
 		return "", TokenInfo{}, errors.New("onepassword oauth: token response missing access_token")
 	}
 	if tr.ExpiresIn <= 0 {
+		m.notifyRefresh("error", "2xx")
 		return "", TokenInfo{}, fmt.Errorf("onepassword oauth: invalid expires_in %d", tr.ExpiresIn)
 	}
 
@@ -223,7 +237,44 @@ func (m *TokenManager) fetchLocked(ctx context.Context) (string, TokenInfo, erro
 	}
 	m.cachedToken = tr.AccessToken
 	m.cachedInfo = info
+	m.notifyRefresh("ok", "2xx")
 	return m.cachedToken, info, nil
+}
+
+func (m *TokenManager) notifyRefresh(result, statusClass string) {
+	if m.onRefresh != nil {
+		m.onRefresh(result, statusClass)
+	}
+}
+
+func classifyOAuthRefreshError(statusCode int, code string) string {
+	switch {
+	case statusCode == http.StatusTooManyRequests || code == "slow_down":
+		return "rate_limited"
+	case statusCode == http.StatusUnauthorized || code == "invalid_client" || code == "unauthorized_client":
+		return "invalid_client"
+	default:
+		return "error"
+	}
+}
+
+func statusClassForCode(code int) string {
+	switch {
+	case code >= 200 && code < 300:
+		return "2xx"
+	case code == http.StatusBadRequest:
+		return "400"
+	case code == http.StatusUnauthorized:
+		return "401"
+	case code == http.StatusForbidden:
+		return "403"
+	case code == http.StatusTooManyRequests:
+		return "429"
+	case code >= 500:
+		return "5xx"
+	default:
+		return "400"
+	}
 }
 
 func parseRetryAfter(raw string) time.Duration {
