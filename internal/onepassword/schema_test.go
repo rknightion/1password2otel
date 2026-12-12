@@ -44,8 +44,8 @@ func TestSummarizeRedactedSchemaExcludesSensitiveValues(t *testing.T) {
 			"user_agent": "CANARY_USER_AGENT"
 		},
 		"targets": [
-			{"type": "vault", "id": "CANARY_VAULT_ID_1", "vault": {"id": "CANARY_VAULT_ID_1", "type": "U"}},
-			{"type": "vault-item", "id": "CANARY_ITEM_ID_1", "vault_item": {"id": "CANARY_ITEM_ID_1", "vault_id": "CANARY_VAULT_ID_1"}}
+			{"type": "vault", "id": "CANARY_VAULT_ID_1", "vault": {"id": "CANARY_VAULT_ID_1", "type": "U", "type_description": "user-created"}},
+			{"type": "vault-item", "id": "CANARY_ITEM_ID_1", "vault_item": {"id": "CANARY_ITEM_ID_1", "version": 3}}
 		],
 		"diff": {
 			"type": "user-vault-access-change",
@@ -66,24 +66,42 @@ func TestSummarizeRedactedSchemaExcludesSensitiveValues(t *testing.T) {
 		"outcome": {"result": "failure", "reason": "factor-invalid"}
 	}`)
 
-	summary, err := SummarizeRedactedSchema([]json.RawMessage{raw1, raw2})
+	raw3 := json.RawMessage(`{
+		"id": "EVT3",
+		"create_time": "2026-12-12T18:10:00Z",
+		"insert_time": "2026-12-12T18:10:01Z",
+		"category": "access-token",
+		"action": "api-access-token.api.create",
+		"actor": {"type": "oauth-app", "id": "CANARY_ACTOR_ID_1"},
+		"context": {"origin": "API Token Service"},
+		"targets": [{"type": "api-access-token", "id": "TOK1", "api_access_token": {"subject_type": "client", "subject_id": "CANARY_ACTOR_ID_1", "token_hash": "CANARY_DIFF_VALUE"}}],
+		"outcome": {"result": "success"}
+	}`)
+
+	summary, err := SummarizeRedactedSchema([]json.RawMessage{raw1, raw2, raw3})
 	if err != nil {
 		t.Fatalf("SummarizeRedactedSchema: %v", err)
 	}
 
-	if summary.EventCount != 2 {
-		t.Fatalf("EventCount = %d, want 2", summary.EventCount)
+	if summary.EventCount != 3 {
+		t.Fatalf("EventCount = %d, want 3", summary.EventCount)
 	}
 	if summary.InsertTimeOrder != "ascending" {
 		t.Fatalf("InsertTimeOrder = %q, want ascending", summary.InsertTimeOrder)
 	}
-	if got := strings.Join(summary.ObservedEnums["actor.type"], ","); got != "service-account,user" {
-		t.Fatalf("actor.type enums = %q, want service-account,user", got)
+	if got := strings.Join(summary.ObservedEnums["actor.type"], ","); got != "oauth-app,service-account,user" {
+		t.Fatalf("actor.type enums = %q, want oauth-app,service-account,user", got)
 	}
 	if got := strings.Join(summary.ObservedEnums["targets[].vault.type"], ","); got != "U" {
 		t.Fatalf("vault.type enums = %q, want U", got)
 	}
-	if got := strings.Join(summary.TargetNestedKeys["vault-item"], ","); got != "vault_item.id,vault_item.vault_id" {
+	if got := strings.Join(summary.ObservedEnums["targets[].vault.type_description"], ","); got != "user-created" {
+		t.Fatalf("vault.type_description enums = %q, want user-created", got)
+	}
+	if got := strings.Join(summary.ObservedEnums["targets[].api_access_token.subject_type"], ","); got != "client" {
+		t.Fatalf("api_access_token.subject_type enums = %q, want client", got)
+	}
+	if got := strings.Join(summary.TargetNestedKeys["vault-item"], ","); got != "vault_item.id,vault_item.version" {
 		t.Fatalf("vault-item nested keys = %q", got)
 	}
 
