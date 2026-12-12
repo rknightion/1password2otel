@@ -1,0 +1,38 @@
+name: PR metadata
+
+run-name: PR ${{ github.event.pull_request.number }} metadata
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: pr-meta-caller-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ac-evidence:
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: rknightion/.github/.github/workflows/ac-evidence.yml@41b53d78ad8142acf49daaca75bff262ff923e7a # v1.49.1
+
+  pr-metadata-success:
+    name: pr-metadata-success
+    needs: [ac-evidence]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to succeed
+        env:
+          EVIDENCE: ${{ needs.ac-evidence.result }}
+        run: |
+          if [ "$EVIDENCE" != "success" ]; then
+            echo "ac-evidence: $EVIDENCE (must succeed)"
+            exit 1
+          fi
