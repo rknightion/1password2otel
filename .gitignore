@@ -3,9 +3,23 @@ codex/
 backups/
 bin/
 dist/
+.tools/
 .env*
 config.yaml
 *.db*
 coverage.out
 deploy/compose/secrets/
 docs/superpowers/
+
+# Claude Code local state (.claude/skills/ is tracked via vend-sync)
+.claude/*
+!.claude/skills/
+.pi/
+
+# Hub-injected documentation build files (m7kni-net-site)
+zensical.toml
+docs/overrides/
+docs/stylesheets/
+docs/javascripts/
+docs/fonts/
+docs/assets/

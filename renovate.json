@@ -4,8 +4,8 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track pinned tool versions in justfile.",
-      "managerFilePatterns": ["/^justfile$/"],
+      "description": "Track pinned tool and digest-pinned container versions in justfile and semconv.just.",
+      "managerFilePatterns": ["/^(?:justfile|semconv\\.just)$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)\\s*\\n[a-z_]+_version := \"(?<currentValue>[^\"@]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\""
       ]
