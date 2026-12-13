@@ -1,3 +1,7 @@
+---
+description: Pinned 1Password Events API v3 and OAuth v1 OpenAPI specifications, regional endpoints, rate limits, and verified EU wire-shape evidence.
+---
+
 # 1Password Events API v3 evidence
 
 Verified 12 December 2026 from official 1Password documentation, OpenAPI 3.1.0 specifications, and a read-only schema probe against `https://api.1password.eu`.
