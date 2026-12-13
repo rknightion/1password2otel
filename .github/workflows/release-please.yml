@@ -1,6 +1,15 @@
 name: Release Please
 
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - ".github/**"
+      - "renovate.json"
+      - "renovate.json5"
+      - ".renovaterc"
+      - ".renovaterc.json"
+      - ".renovaterc.json5"
   workflow_dispatch:
     inputs:
       confirm:
@@ -19,12 +28,13 @@ jobs:
     name: Prepare or tag release
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: release
+    if: github.ref == 'refs/heads/main'
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      id-token: write
     steps:
       - name: Verify explicit confirmation
+        if: github.event_name == 'workflow_dispatch'
         env:
           CONFIRM: ${{ inputs.confirm }}
         run: |
@@ -33,10 +43,19 @@ jobs:
             exit 1
           fi
 
+      # The scoped App lets release PRs run CI and published releases trigger Release.
+      - name: Mint the release token
+        id: bao
+        uses: rknightion/.github/.github/actions/broker-token@6df4ef367477cfa9b13a1a181c76237a71ec0c42 # v1.50.0
+        with:
+          permission-set: release-please-1password2otel
+          tailscale-client-id: ${{ secrets.TS_WIF_CLIENT_ID }}
+          tailscale-audience: ${{ secrets.TS_WIF_AUDIENCE }}
+
       - name: Run release-please
         id: release
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ steps.bao.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json

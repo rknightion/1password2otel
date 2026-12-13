@@ -1,0 +1,42 @@
+name: auto-rc
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] only successful main pushes from this repository can publish
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: auto-rc
+  cancel-in-progress: false
+
+jobs:
+  rc:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: read
+      checks: read
+    uses: rknightion/.github/.github/workflows/auto-rc.yml@6df4ef367477cfa9b13a1a181c76237a71ec0c42 # v1.50.0
+    with:
+      sha: ${{ github.event.workflow_run.head_sha }}
+      image-ref: ghcr.io/rknightion/1password2otel
+
+  # Tags created with GITHUB_TOKEN do not start a release event workflow.
+  publish:
+    needs: rc
+    if: needs.rc.outputs.tag != ''
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      security-events: write
+    uses: ./.github/workflows/release.yml
+    with:
+      release_tag: ${{ needs.rc.outputs.tag }}

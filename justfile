@@ -6,6 +6,9 @@ import 'semconv.just'
 # renovate: datasource=go depName=golang.org/x/vuln
 govulncheck_version := "v1.11.0"
 
+# renovate: datasource=docker depName=prom/prometheus
+promtool_version := "v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"
+
 # List available tasks.
 default:
     @just --list </dev/null
@@ -111,6 +114,11 @@ grafana-check:
 alerts-check:
     promtool test rules alerts/rules/1password2otel_test.yaml
 
+# Run the alert suite in the pinned Prometheus image (requires Docker).
+[group('check')]
+alerts-ci:
+    docker run --rm --entrypoint /bin/promtool -v "{{ justfile_directory() }}/alerts:/alerts:ro" -w /alerts prom/prometheus:{{ promtool_version }} test rules rules/1password2otel_test.yaml
+
 # Remove build output.
 [group('build')]
 clean:
@@ -122,4 +130,4 @@ check: fmt-check lint test mod-verify grafana-check
 
 # Run the full CI superset (semconv-check requires a Docker daemon for otel/weaver).
 [group('check')]
-ci: check semconv-check
+ci: check semconv-check alerts-ci

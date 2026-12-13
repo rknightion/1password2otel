@@ -2,6 +2,11 @@ name: Release
 
 # Publishes signed static binaries, SBOMs, provenance, and versioned GHCR images on tagged releases.
 on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
   release:
     types: [published]
   workflow_dispatch:
@@ -14,7 +19,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-publish
+  group: release-publish-${{ inputs.release_tag || github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
@@ -37,10 +42,10 @@ jobs:
           EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            tag="$INPUT_TAG"
-          else
+          if [ "$EVENT_NAME" = "release" ]; then
             tag="$EVENT_TAG"
+          else
+            tag="$INPUT_TAG"
           fi
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Invalid semver release tag: '$tag'"

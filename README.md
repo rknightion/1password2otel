@@ -2,7 +2,9 @@
 
 Standalone Go OpenTelemetry poller for the **1Password Events API v3**. Polls `GET /v3/accounts/{account}/audit-events` over read-only OAuth 2.0 client credentials (`audit-events.view`), enforces single-instance atomic checkpointing with zero audit payloads stored on local disk, and exports structured audit logs and low-cardinality operational metrics over OTLP/HTTP protobuf.
 
-Documentation site: [m7kni.io/1password2otel](https://m7kni.io/1password2otel/) | Container image: `ghcr.io/rknightion/1password2otel:main`
+[Documentation](https://m7kni.io/1password2otel/) | [Releases](https://github.com/rknightion/1password2otel/releases)
+
+For a stable container image, use `ghcr.io/rknightion/1password2otel:latest` or pin the version from a release without the leading `v`. The `:main` tag tracks development builds.
 
 ## Features
 
