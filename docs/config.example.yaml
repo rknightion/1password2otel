@@ -53,7 +53,11 @@ enrichment:
   #
   # Option 2 (self-contained): built-in 1Password Go SDK overview sync
   # calling Vaults.List + Items.List only (never Items.Get). Always excludes
-  # Personal/Employee vaults.
+  # Personal/Employee vaults from the SDK listing.
+  # To add Personal item metadata in tenant mode, use both settings below.
+  # Titles and tags can identify people. Keep the file private.
+  # catalog_file: /etc/1password2otel/catalog/personal.json
+  # include_personal_vaults: true
   # mode: sdk
   # service_account_token_file: /run/secrets/op_sa_token
   # refresh_interval: 15m

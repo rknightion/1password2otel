@@ -44,7 +44,8 @@ Every credential uses `*_file` XOR `*_env` (specifying both fails validation). S
 | `privacy.actor_id_mode` | `raw` (`omit` if `strip_pii: true`) | `raw`, `hmac`, `omit` | Format of `onepassword.actor.id` |
 | `privacy.emit_actor_hmac` | `false` | Boolean | Also emit `onepassword.actor.hmac` (`h1:<32-hex>`) |
 | `enrichment.mode` | `none` | `none`, `catalog_file`, `sdk` | Optional non-secret vault and item metadata lookup |
-| `enrichment.catalog_file` | Empty | Regular JSON file (max `16777216` bytes) | Required when `enrichment.mode: catalog_file` |
+| `enrichment.catalog_file` | Empty | Regular JSON file (max `16777216` bytes) | Required in `catalog_file` mode, optional in `sdk` mode |
+| `enrichment.include_personal_vaults` | `false` | `true`, `false` | Allow Personal and Employee item metadata in tenant mode. Requires a catalog file |
 | `enrichment.vaults` | Empty | List of vault IDs | Optional vault allowlist when `enrichment.mode: sdk` |
 | `enrichment.refresh_interval` | `5m` (`catalog_file`), `15m` (`sdk`) | `10s` to `24h` (`catalog_file`); `1m` to `24h` (`sdk`) | Background catalog refresh interval |
 | `enrichment.retain_deleted` | `true` | Boolean | Retain historical ID-to-title entries across catalog refreshes |
@@ -77,7 +78,7 @@ Standard OpenTelemetry environment variables are honoured when the corresponding
 
 ## Optional item and vault metadata enrichment
 
-1Password Events API v3 omits item titles, categories, tags, and vault names because they are client-side end-to-end encrypted. `1password2otel` supports two opt-in enrichment modes under `enrichment:` (default `mode: none`). Enriched metadata is emitted on OTLP log structured metadata only (`onepassword.item.title`, `onepassword.item.category`, `onepassword.item.tags`, `onepassword.vault.name`), never in Prometheus metric labels. Personal/Employee vaults (`vault.type == "P"`) and out-of-scope vaults are always excluded. When `privacy.strip_pii` is `true`, free-form catalog strings (`onepassword.item.title`, `onepassword.item.tags`, `onepassword.vault.name`) are omitted and only known categorical `onepassword.item.category` values are retained.
+1Password Events API v3 omits item titles, categories, tags, and vault names because they are client-side end-to-end encrypted. `1password2otel` supports two opt-in enrichment modes under `enrichment:` (default `mode: none`). Enriched metadata is emitted on OTLP log structured metadata only (`onepassword.item.title`, `onepassword.item.category`, `onepassword.item.tags`, `onepassword.vault.name`), never in Prometheus metric labels. Out-of-scope vaults are always excluded. Personal and Employee vaults are excluded by default. When `privacy.strip_pii` is `true`, free-form catalog strings (`onepassword.item.title`, `onepassword.item.tags`, `onepassword.vault.name`) are omitted and only known categorical `onepassword.item.category` values are retained.
 
 On transient catalog refresh errors, both modes retain the last successfully loaded metadata in memory (stale-while-revalidate) and log a warning rather than halting audit polling.
 
@@ -86,6 +87,34 @@ On transient catalog refresh errors, both modes retain the last successfully loa
 
 !!! warning "1Password Service Account permission scope"
     1Password Service Accounts have no metadata-only permission: listing item overviews requires `Read Items` on the selected vaults, which also allows reading secret values with that token. Use a dedicated read-only Service Account scoped only to the vaults you want resolved (Service Accounts cannot access Personal/Employee vaults), or use `enrichment.mode: catalog_file` to keep vault decryption keys outside `1password2otel`.
+
+### Personal and Employee items
+
+!!! warning "Log access"
+    Titles and tags can reveal financial accounts, names and other personal details to anyone who can read your logs. Turning enrichment off leaves existing logs in place until your backend removes them.
+
+In tenant mode, set `include_personal_vaults` to allow item title, category and tags on events with a Personal or Employee vault target (`P`). The poller omits the catalog vault name even if the file contains it. With `privacy.strip_pii: true`, only known categories remain. Scoped mode still drops the whole event.
+
+Use this configuration to combine shared vaults from the SDK with a file from your signed-in account.
+
+```yaml
+enrichment:
+  mode: sdk
+  service_account_token_file: /run/secrets/op_sa_token
+  catalog_file: /etc/1password2otel/catalog/personal.json
+  include_personal_vaults: true
+  retain_deleted: false
+```
+
+Both sources refresh independently at the SDK interval. The SDK wins when both sources have the same ID. The `vaults` list only limits SDK reads. Include only the items you intend to expose in the file. To use a file alone, set `mode: catalog_file` and remove the token setting.
+
+#### Schedule the export on macOS
+
+1. Download the [export script and LaunchAgent template](https://github.com/rknightion/1password2otel/tree/main/deploy/macos). Install `jq` and sign in to the 1Password CLI with desktop app integration. Check that the selected account owns the vault. You may need to approve a prompt at refresh time.
+2. Configure an SSH alias with a trusted host key and batch authentication. On the remote host, create a private `~/1password2otel/catalog` directory for that SSH user. The script writes `personal.json` with mode `0600`. Run the poller with read access as the same UID and mount the directory read-only at `/etc/1password2otel/catalog`.
+3. Run `chmod 700 export-personal.zsh` and then `./export-personal.zsh VAULT_ID SSH_ALIAS` with your own values. The script sends only the item ID, title, category and tags. It replaces the file atomically after a complete transfer. A failed export leaves the previous file in place.
+4. Run `1password2otel check --config <path>` in the poller environment. The offline check reads the file and reports counts without contacting the SDK. A live check sums both sources and can count an ID twice.
+5. Copy `local.1password2otel.export.plist` into `~/Library/LaunchAgents/`. Replace the script path with its absolute path and set both arguments in your private copy. Run `launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.1password2otel.export.plist` to export at load and hourly while logged in. To stop, run `launchctl bootout "gui/$(id -u)/local.1password2otel.export"`.
 
 ## Deployment
 

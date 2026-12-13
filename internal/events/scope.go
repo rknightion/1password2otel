@@ -201,6 +201,7 @@ type scopeEval struct {
 	primaryVaultType string
 	primaryVaultDesc string
 	vaultAlias       string
+	hasPersonalVault bool
 	vaultOutOfScope  bool
 	principalAlias   string
 	actorInAllowlist bool
@@ -246,6 +247,7 @@ func (p *Processor) evaluateScope(ev *FullEvent) scopeEval {
 	// Default full-tenant mode admits all events beyond Step 1.
 	if p.cfg.Mode == "tenant" {
 		res := scopeEval{
+			hasPersonalVault: hasPersonalVault,
 			admitted:         true,
 			principalAlias:   principalAlias,
 			actorInAllowlist: actorAllowed,
