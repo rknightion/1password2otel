@@ -23,3 +23,7 @@ docs/stylesheets/
 docs/javascripts/
 docs/fonts/
 docs/assets/
+
+# Local macOS catalogue export settings and status
+deploy/macos/settings.json
+deploy/macos/last-export
