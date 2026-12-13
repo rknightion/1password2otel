@@ -38,6 +38,13 @@ func checkImport(rel string, isTest bool, imp string) string {
 	}
 
 	if isTest {
+		// 5. 1Password Go SDK isolation: only internal/onepassword may import onepassword-sdk-go.
+		if !strings.HasPrefix(rel, "internal/onepassword/") {
+			if imp == "github.com/1password/onepassword-sdk-go" || strings.HasPrefix(imp, "github.com/1password/onepassword-sdk-go/") {
+				return "only internal/onepassword may import github.com/1password/onepassword-sdk-go"
+			}
+		}
+
 		return ""
 	}
 
@@ -73,6 +80,13 @@ func checkImport(rel string, isTest bool, imp string) string {
 			strings.HasPrefix(imp, "go.opentelemetry.io/otel/metric") ||
 			strings.HasPrefix(imp, "go.opentelemetry.io/proto/otlp/"):
 			return "only internal/telemetry and internal/otlp may import OTel SDK or OTLP protobuf packages"
+		}
+	}
+
+	// 5. 1Password Go SDK isolation: only internal/onepassword may import onepassword-sdk-go.
+	if !strings.HasPrefix(rel, "internal/onepassword/") {
+		if imp == "github.com/1password/onepassword-sdk-go" || strings.HasPrefix(imp, "github.com/1password/onepassword-sdk-go/") {
+			return "only internal/onepassword may import github.com/1password/onepassword-sdk-go"
 		}
 	}
 
@@ -148,6 +162,12 @@ func TestImportBoundariesNegativeCases(t *testing.T) {
 			name:    "poller cannot import otel sdk directly",
 			rel:     "internal/poller/poller.go",
 			source:  "package poller\nimport \"go.opentelemetry.io/otel/sdk/metric\"\n",
+			wantBad: true,
+		},
+		{
+			name:    "events cannot import onepassword sdk directly",
+			rel:     "internal/events/process.go",
+			source:  "package events\nimport \"github.com/1password/onepassword-sdk-go\"\n",
 			wantBad: true,
 		},
 	}

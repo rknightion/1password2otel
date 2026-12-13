@@ -21,6 +21,8 @@ services:
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=production
     volumes:
       - ./config.yaml:/etc/1password2otel/config.yaml:ro
+      # Optional: mount a read-only catalog file when enrichment.mode is catalog_file.
+      # - ./catalog.json:/etc/1password2otel/catalog.json:ro
       - ./secrets:/run/secrets:ro
       - ./state:/var/lib/1password2otel:rw
     healthcheck:

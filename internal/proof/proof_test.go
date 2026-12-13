@@ -28,15 +28,43 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+var (
+	sharedBinOnce sync.Once
+	sharedBinPath string
+	sharedBinErr  error
+	sharedBinDir  string
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedBinDir != "" {
+		_ = os.RemoveAll(sharedBinDir)
+	}
+	os.Exit(code)
+}
+
 func buildBinary(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "1password2otel")
-	cmd := exec.Command("go", "build", "-ldflags", "-X main.version=v0.1.0-proof -X main.commit=deadbeef", "-o", bin, "../../cmd/1password2otel")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build binary: %v\n%s", err, string(out))
+	sharedBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "1password2otel-proof-bin-*")
+		if err != nil {
+			sharedBinErr = fmt.Errorf("mkdirtemp: %w", err)
+			return
+		}
+		sharedBinDir = dir
+		bin := filepath.Join(dir, "1password2otel")
+		cmd := exec.Command("go", "build", "-ldflags", "-X main.version=v0.1.0-proof -X main.commit=deadbeef", "-o", bin, "../../cmd/1password2otel")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			sharedBinErr = fmt.Errorf("build binary: %v\n%s", err, string(out))
+			return
+		}
+		sharedBinPath = bin
+	})
+	if sharedBinErr != nil {
+		t.Fatal(sharedBinErr)
 	}
-	return bin
+	return sharedBinPath
 }
 
 func freeLoopbackAddr(t *testing.T) string {
@@ -517,5 +545,225 @@ admin:
 	var parsed map[string]any
 	if err := json.Unmarshal(ckptRaw, &parsed); err != nil {
 		t.Fatalf("invalid checkpoint.json: %v", err)
+	}
+}
+
+func TestCompiledBinaryCatalogEnrichmentAndTargetDiff(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+
+	cidPath := filepath.Join(dir, "cid")
+	csecPath := filepath.Join(dir, "csec")
+	catalogPath := filepath.Join(dir, "catalog.json")
+	writeFile(t, cidPath, []byte("CID_PROOF_CAT_123456789012"))
+	writeFile(t, csecPath, []byte("CSEC_PROOF_CAT"))
+	writeFile(t, catalogPath, []byte(`[
+		{
+			"id": "ITEM_AUTO_99",
+			"title": "Synthetic Deploy Token",
+			"category": "API_CREDENTIAL",
+			"tags": ["prod", "camden"],
+			"vault": {"id": "VLT_AUTO_99", "name": "Agents Vault"}
+		},
+		{
+			"id": "ITEM_PERS_99",
+			"title": "CANARY_PERSONAL_TITLE",
+			"category": "LOGIN",
+			"vault": {"id": "VLT_PERS_99", "name": "CANARY_PERSONAL_VAULT"}
+		}
+	]`))
+
+	now := time.Now().UTC().Add(-15 * time.Second).Format(time.RFC3339)
+	opSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"op_o_c_tok","token_type":"Bearer","expires_in":900,"scope":"audit-events.view"}`))
+		case "/v3/accounts/-/audit-events":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("RateLimit-Limit", "600")
+			w.Header().Set("RateLimit-Remaining", "599")
+			_, _ = fmt.Fprintf(w, `{"results":[
+				{
+					"id":"EVT_CAT_1",
+					"create_time":%q,
+					"insert_time":%q,
+					"category":"vault-item-usage",
+					"action":"vault-item.concealed-field.reveal",
+					"actor":{"type":"service-account","id":"SA_99","name":"agents-host"},
+					"context":{"device":{"id":"D1","name":"host-alpha"},"client":{"name":"1Password CLI"}},
+					"targets":[
+						{"type":"vault","id":"VLT_AUTO_99","vault":{"id":"VLT_AUTO_99","type":"U","type_description":"user-created"}},
+						{"type":"vault-item","id":"ITEM_AUTO_99","vault_item":{"id":"ITEM_AUTO_99","version":2}}
+					],
+					"outcome":{"result":"success"}
+				},
+				{
+					"id":"EVT_CAT_PERS",
+					"create_time":%q,
+					"insert_time":%q,
+					"category":"vault-item-usage",
+					"action":"vault-item.fill",
+					"actor":{"type":"user","id":"U_99","name":"Alice Example"},
+					"targets":[
+						{"type":"vault","id":"VLT_PERS_99","vault":{"id":"VLT_PERS_99","type":"P","type_description":"personal/employee"}},
+						{"type":"vault-item","id":"ITEM_PERS_99","vault_item":{"id":"ITEM_PERS_99","version":1}}
+					],
+					"outcome":{"result":"success"}
+				},
+				{
+					"id":"EVT_CAT_GRANT",
+					"create_time":%q,
+					"insert_time":%q,
+					"category":"vault",
+					"action":"vault.access.grant",
+					"actor":{"type":"user","id":"U_99","name":"Alice Example"},
+					"targets":[
+						{"type":"vault","id":"VLT_AUTO_99","vault":{"id":"VLT_AUTO_99","type":"U","type_description":"user-created"}},
+						{"type":"service-account","id":"SA_99","service_account":{"id":"SA_99","name":"agents-host"}}
+					],
+					"diff":{"type":"service-account-vault-access-change","old_value":{"read":false},"new_value":{"read":true}},
+					"outcome":{"result":"success"}
+				}
+			],"next_page_token":""}`, now, now, now, now, now, now)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer opSrv.Close()
+
+	var (
+		mu          sync.Mutex
+		delivered   []*logspb.LogRecord
+		metricBytes []byte
+		done        = make(chan struct{}, 1)
+	)
+	otlpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw := readMaybeGzip(t, r)
+		switch r.URL.Path {
+		case "/v1/logs":
+			var req collectorlogspb.ExportLogsServiceRequest
+			if err := proto.Unmarshal(raw, &req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			for _, rl := range req.ResourceLogs {
+				for _, sl := range rl.ScopeLogs {
+					delivered = append(delivered, sl.LogRecords...)
+				}
+			}
+			if len(delivered) >= 3 {
+				select {
+				case done <- struct{}{}:
+				default:
+				}
+			}
+			mu.Unlock()
+		case "/v1/metrics":
+			mu.Lock()
+			metricBytes = append(metricBytes, raw...)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otlpSrv.Close()
+
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfgYAML := fmt.Sprintf(`
+onepassword:
+  region: eu
+  base_url: %s
+  oauth:
+    client_id_file: %s
+    client_secret_file: %s
+polling:
+  interval: 5s
+  initial_lookback: 5m
+scope:
+  mode: tenant
+privacy:
+  strip_pii: false
+  actor_id_mode: raw
+enrichment:
+  mode: catalog_file
+  catalog_file: %s
+  refresh_interval: 10s
+state:
+  directory: %s
+otlp:
+  endpoint: %s
+  metrics_interval: 5s
+admin:
+  listen: %s
+`, opSrv.URL, cidPath, csecPath, catalogPath, stateDir, otlpSrv.URL, freeLoopbackAddr(t))
+	writeFile(t, cfgPath, []byte(cfgYAML))
+
+	// Offline `check` must report enrichment_mode and loaded counts.
+	checkOut, err := exec.Command(bin, "check", "--config", cfgPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("check --config failed: %v\n%s", err, string(checkOut))
+	}
+	if !strings.Contains(string(checkOut), `"enrichment_mode": "catalog_file"`) || !strings.Contains(string(checkOut), `"enrichment_items": 2`) {
+		t.Fatalf("unexpected check output:\n%s", string(checkOut))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	proc := exec.CommandContext(ctx, bin, "--config", cfgPath)
+	var stderr bytes.Buffer
+	proc.Stderr = &stderr
+	if err := proc.Start(); err != nil {
+		t.Fatalf("start binary: %v", err)
+	}
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		_ = proc.Process.Kill()
+		t.Fatalf("timed out waiting for enriched OTLP logs; stderr:\n%s", stderr.String())
+	}
+
+	_ = proc.Process.Signal(syscall.SIGTERM)
+	if err := proc.Wait(); err != nil {
+		t.Fatalf("binary exit on SIGTERM: %v\nstderr:\n%s", err, stderr.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	byID := make(map[string]map[string]string, len(delivered))
+	for _, rec := range delivered {
+		m := make(map[string]string, len(rec.Attributes))
+		for _, kv := range rec.Attributes {
+			m[kv.GetKey()] = kv.GetValue().GetStringValue()
+		}
+		byID[m["onepassword.event.id"]] = m
+	}
+
+	autoAttrs := byID["EVT_CAT_1"]
+	if autoAttrs["onepassword.item.title"] != "Synthetic Deploy Token" ||
+		autoAttrs["onepassword.item.category"] != "API_CREDENTIAL" ||
+		autoAttrs["onepassword.item.tags"] != "camden,prod" ||
+		autoAttrs["onepassword.vault.name"] != "Agents Vault" {
+		t.Fatalf("unexpected enriched attrs for EVT_CAT_1: %+v", autoAttrs)
+	}
+
+	persAttrs := byID["EVT_CAT_PERS"]
+	if persAttrs["onepassword.item.title"] != "" || persAttrs["onepassword.vault.name"] != "" {
+		t.Fatalf("personal vault event leaked enriched metadata: %+v", persAttrs)
+	}
+
+	grantAttrs := byID["EVT_CAT_GRANT"]
+	if grantAttrs["onepassword.target.name"] != "agents-host" ||
+		grantAttrs["onepassword.target.id"] != "SA_99" ||
+		grantAttrs["onepassword.diff.old"] != `{"read":false}` ||
+		grantAttrs["onepassword.diff.new"] != `{"read":true}` {
+		t.Fatalf("unexpected target/diff attrs for EVT_CAT_GRANT: %+v", grantAttrs)
+	}
+
+	// Catalog strings must never appear in OTLP metrics payloads.
+	if bytes.Contains(metricBytes, []byte("Synthetic Deploy Token")) || bytes.Contains(metricBytes, []byte("Agents Vault")) {
+		t.Fatal("catalog enrichment strings leaked into OTLP metrics payload")
 	}
 }

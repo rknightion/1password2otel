@@ -264,6 +264,27 @@ type Attr struct {
 	Value string
 }
 
+// ItemMeta holds non-secret item overview metadata resolved from a catalog
+// file or the 1Password Go SDK.
+type ItemMeta struct {
+	Title    string
+	Category string
+	Tags     []string
+}
+
+// VaultMeta holds non-secret vault display metadata resolved from a catalog
+// file or the 1Password Go SDK.
+type VaultMeta struct {
+	Name string
+}
+
+// Catalog resolves non-secret item and vault metadata by 1Password ID for log
+// enrichment only. Metrics never use catalog strings as labels.
+type Catalog interface {
+	LookupItem(itemID string) (ItemMeta, bool)
+	LookupVault(vaultID string) (VaultMeta, bool)
+}
+
 // LogRecord is the OTLP-ready audit log envelope produced by Processor.
 type LogRecord struct {
 	EventID          string

@@ -215,6 +215,69 @@ otlp:
 `,
 			wantErr: "mutually exclusive",
 		},
+		{
+			name: "enrichment none rejects catalog_file",
+			yaml: `
+onepassword:
+  region: eu
+  oauth:
+    client_id_env: CID
+    client_secret_env: CSEC
+enrichment:
+  mode: none
+  catalog_file: /etc/1password2otel/catalog.json
+otlp:
+  endpoint: http://127.0.0.1:4318
+`,
+			wantErr: "must not set catalog_file",
+		},
+		{
+			name: "enrichment catalog_file requires path",
+			yaml: `
+onepassword:
+  region: eu
+  oauth:
+    client_id_env: CID
+    client_secret_env: CSEC
+enrichment:
+  mode: catalog_file
+otlp:
+  endpoint: http://127.0.0.1:4318
+`,
+			wantErr: "catalog_file is required",
+		},
+		{
+			name: "enrichment sdk rejects catalog_file and requires token",
+			yaml: `
+onepassword:
+  region: eu
+  oauth:
+    client_id_env: CID
+    client_secret_env: CSEC
+enrichment:
+  mode: sdk
+otlp:
+  endpoint: http://127.0.0.1:4318
+`,
+			wantErr: "enrichment.service_account_token_file or enrichment.service_account_token_env is required",
+		},
+		{
+			name: "enrichment sdk rejects refresh below 1m",
+			yaml: `
+onepassword:
+  region: eu
+  oauth:
+    client_id_env: CID
+    client_secret_env: CSEC
+enrichment:
+  mode: sdk
+  service_account_token_env: CID
+  refresh_interval: 30s
+otlp:
+  endpoint: http://127.0.0.1:4318
+`,
+			wantErr: "between 1m and 24h",
+		},
 	}
 
 	for _, tc := range cases {

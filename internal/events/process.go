@@ -1,6 +1,7 @@
 package events
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -52,6 +53,7 @@ type ProcessorConfig struct {
 	ActorIDMode            string // "raw" | "hmac" | "omit"
 	EmitActorHMAC          bool
 	HMACKey                []byte
+	Catalog                Catalog
 }
 
 // Processor decodes, filters, redacts, and converts raw Events API v3 JSON
@@ -204,15 +206,26 @@ func (p *Processor) project(
 	ts, clamped := clampTimestamp(insertTime, hasInsert, observedAt)
 	sevNum, sevText := severityForOutcome(outcome)
 
-	// Extract primary item, sign-in stage, and non-vault target summary.
+	// Extract primary item, sign-in stage, and non-vault target metadata.
 	var itemID string
 	var itemVersion int
 	var signInStage string
 	var primaryTargetType string
+	var primaryTargetID string
+	var primaryTargetName string
+	var primaryTargetEmail string
+	var primaryTargetDeviceModel string
+	var delegatedSessionID string
+	var delegatedRootSessionID string
+	var delegatedNewDeviceID string
+	var tokenSubjectType string
+	var tokenSubjectID string
 	for _, t := range ev.Targets {
 		tt := strings.ToLower(strings.TrimSpace(t.Type))
 		if tt != "vault" && primaryTargetType == "" && tt != "" {
 			primaryTargetType = tt
+			primaryTargetID = extractTargetID(t, p.cfg.StripPII)
+			primaryTargetName = extractTargetName(t, p.cfg.StripPII)
 		}
 		if t.VaultItem != nil {
 			if itemID == "" {
@@ -224,6 +237,23 @@ func (p *Processor) project(
 		}
 		if t.SignIn != nil && signInStage == "" {
 			signInStage = strings.TrimSpace(t.SignIn.Stage)
+		}
+		if !p.cfg.StripPII {
+			if t.User != nil && primaryTargetEmail == "" {
+				primaryTargetEmail = strings.TrimSpace(t.User.Email)
+			}
+			if t.Device != nil && primaryTargetDeviceModel == "" {
+				primaryTargetDeviceModel = strings.TrimSpace(t.Device.Model)
+			}
+			if t.DelegatedSession != nil && delegatedSessionID == "" {
+				delegatedSessionID = strings.TrimSpace(t.DelegatedSession.SessionID)
+				delegatedRootSessionID = strings.TrimSpace(t.DelegatedSession.RootSessionID)
+				delegatedNewDeviceID = strings.TrimSpace(t.DelegatedSession.NewDeviceID)
+			}
+		}
+		if t.APIAccessToken != nil && tokenSubjectType == "" {
+			tokenSubjectType = strings.TrimSpace(t.APIAccessToken.SubjectType)
+			tokenSubjectID = strings.TrimSpace(t.APIAccessToken.SubjectID)
 		}
 	}
 
@@ -298,6 +328,15 @@ func (p *Processor) project(
 	if eval.vaultAlias != "" {
 		b.add("onepassword.vault.alias", eval.vaultAlias)
 	}
+
+	// Optional non-secret vault and item title enrichment (log metadata only;
+	// Personal/Employee vaults and out-of-scope vaults are never enriched).
+	canEnrich := p.cfg.Catalog != nil && !eval.vaultOutOfScope && !strings.EqualFold(eval.primaryVaultType, "P")
+	if canEnrich && eval.primaryVaultID != "" {
+		if vMeta, ok := p.cfg.Catalog.LookupVault(eval.primaryVaultID); ok {
+			b.add("onepassword.vault.name", vMeta.Name)
+		}
+	}
 	if itemID != "" {
 		if eval.vaultOutOfScope && p.cfg.StripPII {
 			b.add("onepassword.item.id", "out_of_scope")
@@ -306,10 +345,46 @@ func (p *Processor) project(
 			if itemVersion > 0 {
 				b.add("onepassword.item.version", strconv.Itoa(itemVersion))
 			}
+			if canEnrich {
+				if iMeta, ok := p.cfg.Catalog.LookupItem(itemID); ok {
+					b.add("onepassword.item.title", iMeta.Title)
+					b.add("onepassword.item.category", iMeta.Category)
+					if len(iMeta.Tags) > 0 {
+						b.add("onepassword.item.tags", strings.Join(iMeta.Tags, ","))
+					}
+				}
+			}
 		}
 	}
 	if primaryTargetType != "" {
 		b.add("onepassword.target.type", primaryTargetType)
+	}
+	if primaryTargetID != "" && primaryTargetType != "vault-item" {
+		b.add("onepassword.target.id", primaryTargetID)
+	}
+	if primaryTargetName != "" {
+		b.add("onepassword.target.name", primaryTargetName)
+	}
+	if primaryTargetEmail != "" {
+		b.add("onepassword.target.email", primaryTargetEmail)
+	}
+	if primaryTargetDeviceModel != "" {
+		b.add("onepassword.target.device_model", primaryTargetDeviceModel)
+	}
+	if delegatedSessionID != "" {
+		b.add("onepassword.delegated_session.id", delegatedSessionID)
+	}
+	if delegatedRootSessionID != "" {
+		b.add("onepassword.delegated_session.root_session_id", delegatedRootSessionID)
+	}
+	if delegatedNewDeviceID != "" {
+		b.add("onepassword.delegated_session.new_device_id", delegatedNewDeviceID)
+	}
+	if tokenSubjectType != "" {
+		b.add("onepassword.token.subject_type", tokenSubjectType)
+	}
+	if tokenSubjectID != "" {
+		b.add("onepassword.token.subject_id", tokenSubjectID)
 	}
 	if len(ev.Targets) > 1 {
 		b.add("onepassword.target.count", strconv.Itoa(len(ev.Targets)))
@@ -328,6 +403,10 @@ func (p *Processor) project(
 	}
 	if ev.Diff != nil {
 		b.add("onepassword.diff.type", ev.Diff.Type)
+		if !p.cfg.StripPII {
+			b.add("onepassword.diff.old", compactJSONString(ev.Diff.OldValue))
+			b.add("onepassword.diff.new", compactJSONString(ev.Diff.NewValue))
+		}
 	}
 
 	// Full-data SIEM attributes (default when privacy.strip_pii == false).
@@ -558,4 +637,67 @@ func parseRFC3339(raw string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return t.UTC(), true
+}
+
+func extractTargetID(t Target, stripPII bool) string {
+	tt := strings.ToLower(strings.TrimSpace(t.Type))
+	if stripPII {
+		switch tt {
+		case "user", "device", "delegated-session":
+			return ""
+		}
+	}
+	switch {
+	case t.ServiceAccount != nil && strings.TrimSpace(t.ServiceAccount.ID) != "":
+		return strings.TrimSpace(t.ServiceAccount.ID)
+	case t.OAuthApplication != nil && strings.TrimSpace(t.OAuthApplication.ID) != "":
+		return strings.TrimSpace(t.OAuthApplication.ID)
+	case t.Group != nil && strings.TrimSpace(t.Group.ID) != "":
+		return strings.TrimSpace(t.Group.ID)
+	case t.User != nil && !stripPII && strings.TrimSpace(t.User.ID) != "":
+		return strings.TrimSpace(t.User.ID)
+	case t.Device != nil && !stripPII && strings.TrimSpace(t.Device.ID) != "":
+		return strings.TrimSpace(t.Device.ID)
+	case t.Account != nil && strings.TrimSpace(t.Account.ID) != "":
+		return strings.TrimSpace(t.Account.ID)
+	case t.DelegatedSession != nil && !stripPII && strings.TrimSpace(t.DelegatedSession.SessionID) != "":
+		return strings.TrimSpace(t.DelegatedSession.SessionID)
+	case t.APIAccessToken != nil && strings.TrimSpace(t.APIAccessToken.SubjectID) != "":
+		return strings.TrimSpace(t.APIAccessToken.SubjectID)
+	case t.VaultItem != nil && strings.TrimSpace(t.VaultItem.ID) != "":
+		return strings.TrimSpace(t.VaultItem.ID)
+	default:
+		return strings.TrimSpace(t.ID)
+	}
+}
+
+func extractTargetName(t Target, stripPII bool) string {
+	switch {
+	case t.ServiceAccount != nil && strings.TrimSpace(t.ServiceAccount.Name) != "":
+		return strings.TrimSpace(t.ServiceAccount.Name)
+	case t.OAuthApplication != nil && strings.TrimSpace(t.OAuthApplication.Name) != "":
+		return strings.TrimSpace(t.OAuthApplication.Name)
+	case t.Group != nil && strings.TrimSpace(t.Group.Name) != "":
+		return strings.TrimSpace(t.Group.Name)
+	case t.Report != nil && strings.TrimSpace(t.Report.Name) != "":
+		return strings.TrimSpace(t.Report.Name)
+	case t.User != nil && !stripPII && strings.TrimSpace(t.User.Name) != "":
+		return strings.TrimSpace(t.User.Name)
+	case t.Account != nil && !stripPII && strings.TrimSpace(t.Account.Name) != "":
+		return strings.TrimSpace(t.Account.Name)
+	default:
+		return ""
+	}
+}
+
+func compactJSONString(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, trimmed); err != nil {
+		return string(trimmed)
+	}
+	return buf.String()
 }

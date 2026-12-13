@@ -41,6 +41,26 @@ privacy:
   emit_actor_hmac: true             # Emit onepassword.actor.hmac ("h1:<32-hex>") alongside actor.id
   hmac_key_file: /run/secrets/op_hmac_key
 
+enrichment:
+  mode: none                        # none (default) | catalog_file | sdk
+  # Option 1 (recommended least privilege): hot-reloaded read-only JSON catalog
+  # synced out-of-band (supports canonical v1 JSON, `op item list --format json`,
+  # or `agent-cred list` array exports). Keeps zero vault keys inside the poller.
+  # mode: catalog_file
+  # catalog_file: /etc/1password2otel/catalog.json
+  # refresh_interval: 5m
+  # retain_deleted: true
+  #
+  # Option 2 (self-contained): built-in 1Password Go SDK overview sync
+  # calling Vaults.List + Items.List only (never Items.Get). Always excludes
+  # Personal/Employee vaults.
+  # mode: sdk
+  # service_account_token_file: /run/secrets/op_sa_token
+  # refresh_interval: 15m
+  # vaults:
+  #   - "VAULTID0000000000000000001"
+  # retain_deleted: true
+
 state:
   directory: /var/lib/1password2otel
   max_dedup_entries: 250000
