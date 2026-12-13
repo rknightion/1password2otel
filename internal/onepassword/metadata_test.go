@@ -3,13 +3,16 @@ package onepassword
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"testing"
+	"weak"
 
 	sdk "github.com/1password/onepassword-sdk-go"
 )
 
 type stubVaultLister struct {
+	sdk.VaultsAPI
 	vaults []sdk.VaultOverview
 	err    error
 }
@@ -22,6 +25,7 @@ func (s stubVaultLister) List(context.Context, ...sdk.VaultListParams) ([]sdk.Va
 }
 
 type stubItemLister struct {
+	sdk.ItemsAPI
 	byVault map[string][]sdk.ItemOverview
 	errFor  map[string]error
 	called  []string
@@ -63,7 +67,7 @@ func TestSDKMetadataClientExcludesPersonalVaultsAndHonorsVaultFilter(t *testing.
 		},
 	}
 
-	c := newSDKMetadataClient(vaults, items)
+	c := newSDKMetadataClient(&sdk.Client{VaultsAPI: vaults, ItemsAPI: items})
 
 	// Explicitly requesting vault-personal MUST still exclude it.
 	snap, err := c.FetchMetadata(context.Background(), []string{"vault-personal", "vault-auto"})
@@ -108,8 +112,30 @@ func TestSDKMetadataClientPropagatesListErrors(t *testing.T) {
 	items := &stubItemLister{
 		errFor: map[string]error{"vault-auto": errors.New("rate limit exceeded")},
 	}
-	c := newSDKMetadataClient(vaults, items)
+	c := newSDKMetadataClient(&sdk.Client{VaultsAPI: vaults, ItemsAPI: items})
 	if _, err := c.FetchMetadata(context.Background(), nil); err == nil {
 		t.Fatal("expected error from item listing failure")
+	}
+}
+
+func TestSDKMetadataClientKeepsSessionAcrossRefreshes(t *testing.T) {
+	// The SDK releases the session when the parent client becomes unreachable.
+	// Its list APIs hold only the inner client, so they cannot keep it alive.
+	parent := &sdk.Client{
+		VaultsAPI: stubVaultLister{vaults: []sdk.VaultOverview{{ID: "shared", Title: "Shared"}}},
+		ItemsAPI:  &stubItemLister{},
+	}
+	session := weak.Make(parent)
+	client := newSDKMetadataClient(parent)
+	if _, err := client.FetchMetadata(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	if session.Value() == nil {
+		t.Fatal("SDK session became eligible for release between refreshes")
+	}
+	snapshot, err := client.FetchMetadata(t.Context(), nil)
+	if err != nil || snapshot.Vaults["shared"].Name != "Shared" {
+		t.Fatalf("second refresh: %+v, %v", snapshot, err)
 	}
 }
