@@ -278,6 +278,39 @@ otlp:
 `,
 			wantErr: "between 1m and 24h",
 		},
+		{
+			name: "enrichment none rejects include_personal_vaults",
+			yaml: `
+onepassword:
+  region: eu
+  oauth:
+    client_id_env: CID
+    client_secret_env: CSEC
+enrichment:
+  mode: none
+  include_personal_vaults: true
+otlp:
+  endpoint: http://127.0.0.1:4318
+`,
+			wantErr: "include_personal_vaults",
+		},
+		{
+			name: "enrichment sdk include_personal_vaults requires catalog_file",
+			yaml: `
+onepassword:
+  region: eu
+  oauth:
+    client_id_env: CID
+    client_secret_env: CSEC
+enrichment:
+  mode: sdk
+  service_account_token_env: CID
+  include_personal_vaults: true
+otlp:
+  endpoint: http://127.0.0.1:4318
+`,
+			wantErr: "include_personal_vaults requires enrichment.catalog_file",
+		},
 	}
 
 	for _, tc := range cases {
@@ -290,6 +323,42 @@ otlp:
 				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadBytesSDKWithCatalogFileOverlayAndPersonalVaults(t *testing.T) {
+	env := map[string]string{"CID": "cid-val", "CSEC": "csec-val", "SA": "ops_synthetic_token"}
+	lookup := func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}
+	yamlCfg := `
+onepassword:
+  region: eu
+  oauth:
+    client_id_env: CID
+    client_secret_env: CSEC
+enrichment:
+  mode: sdk
+  service_account_token_env: SA
+  catalog_file: /etc/1password2otel/catalog/personal.json
+  include_personal_vaults: true
+otlp:
+  endpoint: http://127.0.0.1:4318
+`
+	res, err := LoadBytes([]byte(yamlCfg), lookup)
+	if err != nil {
+		t.Fatalf("LoadBytes: %v", err)
+	}
+	e := res.Config.Enrichment
+	if e.CatalogFile != "/etc/1password2otel/catalog/personal.json" {
+		t.Fatalf("CatalogFile = %q", e.CatalogFile)
+	}
+	if !e.IncludePersonalVaults {
+		t.Fatal("IncludePersonalVaults = false, want true")
+	}
+	if res.Secrets.ServiceAccountToken != "ops_synthetic_token" {
+		t.Fatal("service account token not resolved")
 	}
 }
 

@@ -149,6 +149,10 @@ type EnrichmentConfig struct {
 	Vaults                  []string `yaml:"vaults,omitempty"`
 	RefreshInterval         Duration `yaml:"refresh_interval,omitempty"`
 	RetainDeleted           *bool    `yaml:"retain_deleted,omitempty"`
+	// IncludePersonalVaults lifts the default guard that never enriches events
+	// in Personal/Employee vaults. 1Password Service Accounts cannot list those
+	// vaults, so their titles can only come from catalog_file.
+	IncludePersonalVaults bool `yaml:"include_personal_vaults,omitempty"`
 }
 
 // RetainDeletedEntries reports whether historical item/vault titles should be
@@ -573,13 +577,14 @@ func validateEnrichment(e *EnrichmentConfig, lookupEnv func(string) (string, boo
 	e.Mode = mode
 
 	catFile := strings.TrimSpace(e.CatalogFile)
+	e.CatalogFile = catFile
 	saFile := strings.TrimSpace(e.ServiceAccountTokenFile)
 	saEnv := strings.TrimSpace(e.ServiceAccountTokenEnv)
 
 	switch mode {
 	case "none":
-		if catFile != "" || saFile != "" || saEnv != "" || len(e.Vaults) > 0 {
-			return "", errors.New("config: enrichment.mode 'none' must not set catalog_file, service_account_token_*, or vaults")
+		if catFile != "" || saFile != "" || saEnv != "" || len(e.Vaults) > 0 || e.IncludePersonalVaults {
+			return "", errors.New("config: enrichment.mode 'none' must not set catalog_file, service_account_token_*, vaults, or include_personal_vaults")
 		}
 		return "", nil
 
@@ -600,8 +605,12 @@ func validateEnrichment(e *EnrichmentConfig, lookupEnv func(string) (string, boo
 		return "", nil
 
 	case "sdk":
+		// catalog_file is optional in sdk mode: it layers extra entries (such as
+		// Personal vault items the Service Account cannot list) under the SDK data.
 		if catFile != "" {
-			return "", errors.New("config: enrichment.mode 'sdk' must not set catalog_file")
+			e.CatalogFile = filepath.Clean(catFile)
+		} else if e.IncludePersonalVaults {
+			return "", errors.New("config: enrichment.include_personal_vaults requires enrichment.catalog_file in sdk mode (1Password Service Accounts cannot list Personal vaults)")
 		}
 		token, err := resolveRequiredSecret("enrichment.service_account_token", saFile, saEnv, lookupEnv)
 		if err != nil {

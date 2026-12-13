@@ -369,6 +369,76 @@ func TestProcessorCatalogEnrichmentTargetsDiffAndPersonalVaultGuard(t *testing.T
 	}
 }
 
+func TestProcessorEnrichesPersonalVaultOnlyWhenOptedIn(t *testing.T) {
+	cat := stubCatalog{
+		vaults: map[string]VaultMeta{"VLT_PERSONAL": {Name: "Private"}},
+		items:  map[string]ItemMeta{"ITEM_PERS_1": {Title: "Home Router", Category: "ROUTER", Tags: []string{"home"}}},
+	}
+	persUsage := json.RawMessage(`{
+		"id": "EVT_PERS_OPTIN",
+		"insert_time": "2026-12-13T09:59:55Z",
+		"category": "vault-item-usage",
+		"action": "vault-item.fill",
+		"actor": {"type": "user", "id": "U_1"},
+		"targets": [
+			{"type": "vault", "id": "VLT_PERSONAL", "vault": {"id": "VLT_PERSONAL", "type": "P", "type_description": "personal/employee"}},
+			{"type": "vault-item", "id": "ITEM_PERS_1", "vault_item": {"id": "ITEM_PERS_1", "version": 1}}
+		],
+		"outcome": {"result": "success"}
+	}`)
+	observed := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	mixed := bytes.Replace(persUsage, []byte(`"targets": [`), []byte(`"targets": [{"type":"vault","vault":{"id":"SHARED","type":"U"}},`), 1)
+	dec, err := NewProcessor(ProcessorConfig{Mode: "tenant", Catalog: cat}).Process(mixed, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := attrMap(dec.Record.Attributes)["onepassword.item.title"]; ok {
+		t.Error("a shared first target bypassed the Personal vault guard")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		optIn   bool
+		wantHit bool
+	}{
+		{name: "default skips personal vault", optIn: false, wantHit: false},
+		{name: "opt-in enriches personal vault", optIn: true, wantHit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := NewProcessor(ProcessorConfig{
+				Mode:                 "tenant",
+				IgnoreSelfOAuth:      true,
+				ActorIDMode:          "raw",
+				Catalog:              cat,
+				EnrichPersonalVaults: tc.optIn,
+			})
+			dec, err := proc.Process(persUsage, observed)
+			if err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			attrs := attrMap(dec.Record.Attributes)
+			if _, ok := attrs["onepassword.vault.name"]; ok {
+				t.Error("Personal vault name must never be added from the catalog")
+			}
+			want := map[string]string{
+				"onepassword.item.title":    "Home Router",
+				"onepassword.item.category": "ROUTER",
+				"onepassword.item.tags":     "home",
+			}
+			for k, v := range want {
+				got, ok := attrs[k]
+				if tc.wantHit && got != v {
+					t.Fatalf("%s = %q, want %q", k, got, v)
+				}
+				if !tc.wantHit && ok {
+					t.Fatalf("%s must be absent without opt-in, got %q", k, got)
+				}
+			}
+		})
+	}
+}
+
 func TestProcessorStrictPIIOmitsFreeFormCatalogEnrichment(t *testing.T) {
 	cat := stubCatalog{
 		vaults: map[string]VaultMeta{

@@ -54,6 +54,9 @@ type ProcessorConfig struct {
 	EmitActorHMAC          bool
 	HMACKey                []byte
 	Catalog                Catalog
+	// EnrichPersonalVaults allows catalog enrichment of events in
+	// Personal/Employee vaults (vault.type "P"), which is skipped by default.
+	EnrichPersonalVaults bool
 }
 
 // Processor decodes, filters, redacts, and converts raw Events API v3 JSON
@@ -330,12 +333,13 @@ func (p *Processor) project(
 	}
 
 	// Optional non-secret vault and item metadata enrichment (log metadata only;
-	// Personal/Employee vaults and out-of-scope vaults are never enriched).
+	// out-of-scope vaults are never enriched, and Personal/Employee vaults only
+	// when EnrichPersonalVaults is set).
 	// In privacy.strip_pii mode, free-form catalog strings (vault names, item
 	// titles, tags) are omitted because they may contain human names; only known
 	// categorical item categories are retained.
-	canEnrich := p.cfg.Catalog != nil && !eval.vaultOutOfScope && !strings.EqualFold(eval.primaryVaultType, "P")
-	if canEnrich && !p.cfg.StripPII && eval.primaryVaultID != "" {
+	canEnrich := p.cfg.Catalog != nil && !eval.vaultOutOfScope && (p.cfg.EnrichPersonalVaults || !eval.hasPersonalVault)
+	if canEnrich && !eval.hasPersonalVault && !p.cfg.StripPII && eval.primaryVaultID != "" {
 		if vMeta, ok := p.cfg.Catalog.LookupVault(eval.primaryVaultID); ok {
 			b.add("onepassword.vault.name", vMeta.Name)
 		}

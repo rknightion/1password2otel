@@ -99,12 +99,12 @@ func Run(ctx context.Context, cfgPath string, build BuildInfo, logger *slog.Logg
 		return err
 	}
 
-	catStore, err := initCatalog(runCtx, resolved, build, logger, true)
+	catLayers, err := initCatalog(runCtx, resolved, build, logger, true)
 	if err != nil {
 		return err
 	}
 
-	proc := buildProcessor(resolved, catStore)
+	proc := buildProcessor(resolved, catLayers)
 	p, err := poller.New(poller.Config{
 		Interval:             resolved.Config.Polling.Interval.Std(),
 		InitialLookback:      resolved.Config.Polling.InitialLookback.Std(),
@@ -141,6 +141,7 @@ func Run(ctx context.Context, cfgPath string, build BuildInfo, logger *slog.Logg
 		"actor_id_mode", resolved.Config.Privacy.ActorIDMode,
 		"emit_actor_hmac", resolved.Config.Privacy.EmitActorHMAC,
 		"enrichment_mode", resolved.Config.Enrichment.Mode,
+		"enrichment_include_personal_vaults", resolved.Config.Enrichment.IncludePersonalVaults,
 	)
 
 	return p.Run(runCtx)
@@ -148,20 +149,23 @@ func Run(ctx context.Context, cfgPath string, build BuildInfo, logger *slog.Logg
 
 // CheckReport is the redacted diagnostic output emitted by CheckConfig.
 type CheckReport struct {
-	ConfigValid      bool                               `json:"config_valid"`
-	Region           string                             `json:"region"`
-	BaseURL          string                             `json:"base_url"`
-	ScopeMode        string                             `json:"scope_mode"`
-	StripPII         bool                               `json:"strip_pii"`
-	ActorIDMode      string                             `json:"actor_id_mode"`
-	EnrichmentMode   string                             `json:"enrichment_mode"`
-	EnrichmentVaults int                                `json:"enrichment_vaults,omitempty"`
-	EnrichmentItems  int                                `json:"enrichment_items,omitempty"`
-	LiveChecked      bool                               `json:"live_checked"`
-	OAuthScope       string                             `json:"oauth_scope,omitempty"`
-	HasNextPage      bool                               `json:"has_next_page,omitempty"`
-	RateLimit        *onepassword.RateLimit             `json:"rate_limit,omitempty"`
-	SchemaSummary    *onepassword.RedactedSchemaSummary `json:"schema_summary,omitempty"`
+	ConfigValid      bool   `json:"config_valid"`
+	Region           string `json:"region"`
+	BaseURL          string `json:"base_url"`
+	ScopeMode        string `json:"scope_mode"`
+	StripPII         bool   `json:"strip_pii"`
+	ActorIDMode      string `json:"actor_id_mode"`
+	EnrichmentMode   string `json:"enrichment_mode"`
+	EnrichmentVaults int    `json:"enrichment_vaults,omitempty"`
+	EnrichmentItems  int    `json:"enrichment_items,omitempty"`
+	// EnrichmentPersonalVaults reports whether Personal/Employee vault events
+	// may be enriched (enrichment.include_personal_vaults).
+	EnrichmentPersonalVaults bool                               `json:"enrichment_include_personal_vaults,omitempty"`
+	LiveChecked              bool                               `json:"live_checked"`
+	OAuthScope               string                             `json:"oauth_scope,omitempty"`
+	HasNextPage              bool                               `json:"has_next_page,omitempty"`
+	RateLimit                *onepassword.RateLimit             `json:"rate_limit,omitempty"`
+	SchemaSummary            *onepassword.RedactedSchemaSummary `json:"schema_summary,omitempty"`
 }
 
 // CheckConfig validates cfgPath offline and optionally performs a read-only
@@ -181,15 +185,16 @@ func CheckConfig(
 	}
 
 	rep := CheckReport{
-		ConfigValid:    true,
-		Region:         resolved.Config.OnePassword.Region,
-		BaseURL:        resolved.BaseURL,
-		ScopeMode:      resolved.Config.Scope.Mode,
-		StripPII:       resolved.Config.Privacy.StripPII,
-		ActorIDMode:    resolved.Config.Privacy.ActorIDMode,
-		EnrichmentMode: resolved.Config.Enrichment.Mode,
+		ConfigValid:              true,
+		Region:                   resolved.Config.OnePassword.Region,
+		BaseURL:                  resolved.BaseURL,
+		ScopeMode:                resolved.Config.Scope.Mode,
+		StripPII:                 resolved.Config.Privacy.StripPII,
+		ActorIDMode:              resolved.Config.Privacy.ActorIDMode,
+		EnrichmentMode:           resolved.Config.Enrichment.Mode,
+		EnrichmentPersonalVaults: resolved.Config.Enrichment.IncludePersonalVaults,
 	}
-	if resolved.Config.Enrichment.Mode == "catalog_file" {
+	if resolved.Config.Enrichment.CatalogFile != "" {
 		st := catalog.NewStore(resolved.Config.Enrichment.RetainDeletedEntries())
 		fr := catalog.NewFileRefresher(resolved.Config.Enrichment.CatalogFile, st)
 		if err := fr.Refresh(ctx); err != nil {
@@ -277,8 +282,8 @@ func CheckConfig(
 		if sErr != nil {
 			return CheckReport{}, sErr
 		}
-		rep.EnrichmentVaults = len(snap.Vaults)
-		rep.EnrichmentItems = len(snap.Items)
+		rep.EnrichmentVaults += len(snap.Vaults)
+		rep.EnrichmentItems += len(snap.Items)
 	}
 	return rep, nil
 }
@@ -323,7 +328,7 @@ func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, befor
 	if err != nil {
 		return poller.BackfillSummary{}, err
 	}
-	catStore, err := initCatalog(ctx, resolved, build, logger, false)
+	catLayers, err := initCatalog(ctx, resolved, build, logger, false)
 	if err != nil {
 		return poller.BackfillSummary{}, err
 	}
@@ -332,7 +337,7 @@ func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, befor
 		MaxPagesPerSlice:     resolved.Config.Polling.MaxPagesPerSlice,
 		CatchupSliceDuration: resolved.Config.Polling.CatchupSliceDuration.Std(),
 		Logger:               logger,
-	}, client, buildProcessor(resolved, catStore), nil, logExporter, nil)
+	}, client, buildProcessor(resolved, catLayers), nil, logExporter, nil)
 	if err != nil {
 		return poller.BackfillSummary{}, err
 	}
@@ -376,11 +381,11 @@ func buildOnePasswordClient(resolved *config.Resolved, build BuildInfo, metrics 
 }
 
 type eventsCatalogAdapter struct {
-	store *catalog.Store
+	layers catalog.Layered
 }
 
 func (a eventsCatalogAdapter) LookupItem(itemID string) (events.ItemMeta, bool) {
-	m, ok := a.store.LookupItem(itemID)
+	m, ok := a.layers.LookupItem(itemID)
 	if !ok {
 		return events.ItemMeta{}, false
 	}
@@ -392,55 +397,61 @@ func (a eventsCatalogAdapter) LookupItem(itemID string) (events.ItemMeta, bool) 
 }
 
 func (a eventsCatalogAdapter) LookupVault(vaultID string) (events.VaultMeta, bool) {
-	m, ok := a.store.LookupVault(vaultID)
+	m, ok := a.layers.LookupVault(vaultID)
 	if !ok {
 		return events.VaultMeta{}, false
 	}
 	return events.VaultMeta{Name: m.Name}, true
 }
 
+// initCatalog builds one store per metadata source. In sdk mode an optional
+// catalog_file is layered after the SDK store, so SDK data wins for items both
+// sources know and the file supplies the rest (such as Personal vault items).
 func initCatalog(
 	ctx context.Context,
 	resolved *config.Resolved,
 	build BuildInfo,
 	logger *slog.Logger,
 	periodic bool,
-) (*catalog.Store, error) {
+) (catalog.Layered, error) {
 	e := resolved.Config.Enrichment
+	start := func(source string, refresh func(context.Context) error, store *catalog.Store) {
+		if periodic {
+			catalog.StartPeriodicRefresh(ctx, e.RefreshInterval.Std(), refresh, store, source, logger)
+		} else if err := refresh(ctx); err != nil {
+			logger.Warn("metadata catalog initial refresh failed", "mode", source, "error", err.Error())
+		}
+	}
+
+	var layers catalog.Layered
 	switch e.Mode {
 	case "", "none":
 		return nil, nil
 	case "catalog_file":
-		store := catalog.NewStore(e.RetainDeletedEntries())
-		refresher := catalog.NewFileRefresher(e.CatalogFile, store)
-		if periodic {
-			catalog.StartPeriodicRefresh(ctx, e.RefreshInterval.Std(), refresher.Refresh, store, e.Mode, logger)
-		} else if err := refresher.Refresh(ctx); err != nil {
-			logger.Warn("metadata catalog initial refresh failed", "mode", e.Mode, "error", err.Error())
-		}
-		return store, nil
+		// The file is added below.
 	case "sdk":
 		sdkClient, err := onepassword.NewSDKMetadataClient(ctx, resolved.Secrets.ServiceAccountToken, build.Version)
 		if err != nil {
 			return nil, err
 		}
 		store := catalog.NewStore(e.RetainDeletedEntries())
-		refresher := catalog.NewSDKRefresher(sdkClient, e.Vaults, store)
-		if periodic {
-			catalog.StartPeriodicRefresh(ctx, e.RefreshInterval.Std(), refresher.Refresh, store, e.Mode, logger)
-		} else if err := refresher.Refresh(ctx); err != nil {
-			logger.Warn("metadata catalog initial refresh failed", "mode", e.Mode, "error", err.Error())
-		}
-		return store, nil
+		start("sdk", catalog.NewSDKRefresher(sdkClient, e.Vaults, store).Refresh, store)
+		layers = append(layers, store)
 	default:
 		return nil, fmt.Errorf("app: unsupported enrichment mode %q", e.Mode)
 	}
+	if e.CatalogFile != "" {
+		store := catalog.NewStore(e.RetainDeletedEntries())
+		start("catalog_file", catalog.NewFileRefresher(e.CatalogFile, store).Refresh, store)
+		layers = append(layers, store)
+	}
+	return layers, nil
 }
 
-func buildProcessor(resolved *config.Resolved, catStore *catalog.Store) *events.Processor {
+func buildProcessor(resolved *config.Resolved, layers catalog.Layered) *events.Processor {
 	var cat events.Catalog
-	if catStore != nil {
-		cat = eventsCatalogAdapter{store: catStore}
+	if len(layers) > 0 {
+		cat = eventsCatalogAdapter{layers: layers}
 	}
 	return events.NewProcessor(events.ProcessorConfig{
 		Mode:                   resolved.Config.Scope.Mode,
@@ -456,6 +467,7 @@ func buildProcessor(resolved *config.Resolved, catStore *catalog.Store) *events.
 		EmitActorHMAC:          resolved.Config.Privacy.EmitActorHMAC,
 		HMACKey:                resolved.Secrets.HMACKey,
 		Catalog:                cat,
+		EnrichPersonalVaults:   resolved.Config.Enrichment.IncludePersonalVaults,
 	})
 }
 

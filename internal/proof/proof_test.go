@@ -549,6 +549,11 @@ admin:
 }
 
 func TestCompiledBinaryCatalogEnrichmentAndTargetDiff(t *testing.T) {
+	t.Run("personal vaults skipped by default", func(t *testing.T) { runCatalogEnrichmentProof(t, false) })
+	t.Run("personal vaults enriched when opted in", func(t *testing.T) { runCatalogEnrichmentProof(t, true) })
+}
+
+func runCatalogEnrichmentProof(t *testing.T, includePersonal bool) {
 	bin := buildBinary(t)
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
@@ -570,6 +575,7 @@ func TestCompiledBinaryCatalogEnrichmentAndTargetDiff(t *testing.T) {
 			"id": "ITEM_PERS_99",
 			"title": "CANARY_PERSONAL_TITLE",
 			"category": "LOGIN",
+			"tags": ["CANARY_PERSONAL_TAG"],
 			"vault": {"id": "VLT_PERS_99", "name": "CANARY_PERSONAL_VAULT"}
 		}
 	]`))
@@ -690,6 +696,7 @@ enrichment:
   mode: catalog_file
   catalog_file: %s
   refresh_interval: 10s
+  include_personal_vaults: %t
 state:
   directory: %s
 otlp:
@@ -697,7 +704,7 @@ otlp:
   metrics_interval: 5s
 admin:
   listen: %s
-`, opSrv.URL, cidPath, csecPath, catalogPath, stateDir, otlpSrv.URL, freeLoopbackAddr(t))
+`, opSrv.URL, cidPath, csecPath, catalogPath, includePersonal, stateDir, otlpSrv.URL, freeLoopbackAddr(t))
 	writeFile(t, cfgPath, []byte(cfgYAML))
 
 	// Offline `check` must report enrichment_mode and loaded counts.
@@ -750,7 +757,12 @@ admin:
 	}
 
 	persAttrs := byID["EVT_CAT_PERS"]
-	if persAttrs["onepassword.item.title"] != "" || persAttrs["onepassword.vault.name"] != "" {
+	if includePersonal {
+		if persAttrs["onepassword.item.title"] != "CANARY_PERSONAL_TITLE" || persAttrs["onepassword.item.category"] != "LOGIN" ||
+			persAttrs["onepassword.item.tags"] != "CANARY_PERSONAL_TAG" || persAttrs["onepassword.vault.name"] != "" {
+			t.Fatalf("opted-in personal vault event not enriched: %+v", persAttrs)
+		}
+	} else if persAttrs["onepassword.item.title"] != "" || persAttrs["onepassword.vault.name"] != "" {
 		t.Fatalf("personal vault event leaked enriched metadata: %+v", persAttrs)
 	}
 
@@ -763,7 +775,9 @@ admin:
 	}
 
 	// Catalog strings must never appear in OTLP metrics payloads.
-	if bytes.Contains(metricBytes, []byte("Synthetic Deploy Token")) || bytes.Contains(metricBytes, []byte("Agents Vault")) {
-		t.Fatal("catalog enrichment strings leaked into OTLP metrics payload")
+	for _, s := range []string{"Synthetic Deploy Token", "Agents Vault", "CANARY_PERSONAL_TITLE", "CANARY_PERSONAL_VAULT", "CANARY_PERSONAL_TAG"} {
+		if bytes.Contains(metricBytes, []byte(s)) {
+			t.Fatalf("catalog enrichment string %q leaked into OTLP metrics payload", s)
+		}
 	}
 }

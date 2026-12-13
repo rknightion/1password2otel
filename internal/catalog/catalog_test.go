@@ -166,3 +166,38 @@ func TestSDKRefresherUpdatesAndHonorsRetainDeletedFalse(t *testing.T) {
 		t.Fatalf("expected cached it-2 preserved on error, got %+v, %v", got, ok)
 	}
 }
+
+func TestLayeredLookupKeepsSourcesIndependent(t *testing.T) {
+	// retainDeleted=false replaces a store's whole map on every refresh, so each
+	// source needs its own store or one refresh would wipe the other's entries.
+	shared := NewStore(false)
+	personal := NewStore(false)
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	shared.Apply(Snapshot{
+		Vaults: map[string]VaultMeta{"v-shared": {Name: "Automation"}},
+		Items:  map[string]ItemMeta{"i-shared": {Title: "Deploy key"}, "i-both": {Title: "From SDK"}},
+	}, now)
+	personal.Apply(Snapshot{
+		Vaults: map[string]VaultMeta{"v-personal": {Name: "Private"}},
+		Items:  map[string]ItemMeta{"i-personal": {Title: "Home router"}, "i-both": {Title: "From file"}},
+	}, now)
+	// A later shared refresh must not drop personal entries.
+	shared.Apply(Snapshot{
+		Vaults: map[string]VaultMeta{"v-shared": {Name: "Automation"}},
+		Items:  map[string]ItemMeta{"i-shared": {Title: "Deploy key v2"}, "i-both": {Title: "From SDK"}},
+	}, now.Add(time.Minute))
+
+	layers := Layered{shared, personal}
+	for id, want := range map[string]string{"i-shared": "Deploy key v2", "i-personal": "Home router", "i-both": "From SDK"} {
+		got, ok := layers.LookupItem(id)
+		if !ok || got.Title != want {
+			t.Fatalf("LookupItem(%q) = %q, %v; want %q", id, got.Title, ok, want)
+		}
+	}
+	if v, ok := layers.LookupVault("v-personal"); !ok || v.Name != "Private" {
+		t.Fatalf("LookupVault(v-personal) = %q, %v", v.Name, ok)
+	}
+	if _, ok := layers.LookupItem("missing"); ok {
+		t.Fatal("LookupItem(missing) found an entry")
+	}
+}

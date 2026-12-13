@@ -102,6 +102,31 @@ func (s *Store) LookupVault(vaultID string) (VaultMeta, bool) {
 	return meta, ok
 }
 
+// Layered looks up metadata across several independently refreshed stores,
+// returning the first match. Each source keeps its own Store so one source's
+// refresh never removes another source's entries.
+type Layered []*Store
+
+// LookupItem returns the first matching item across layers.
+func (l Layered) LookupItem(itemID string) (ItemMeta, bool) {
+	for _, s := range l {
+		if meta, ok := s.LookupItem(itemID); ok {
+			return meta, true
+		}
+	}
+	return ItemMeta{}, false
+}
+
+// LookupVault returns the first matching vault across layers.
+func (l Layered) LookupVault(vaultID string) (VaultMeta, bool) {
+	for _, s := range l {
+		if meta, ok := s.LookupVault(vaultID); ok {
+			return meta, true
+		}
+	}
+	return VaultMeta{}, false
+}
+
 // Apply atomically updates the store with snap, preserving prior entries when
 // retainDeleted is enabled.
 func (s *Store) Apply(snap Snapshot, refreshedAt time.Time) {
