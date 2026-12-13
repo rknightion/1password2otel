@@ -329,10 +329,13 @@ func (p *Processor) project(
 		b.add("onepassword.vault.alias", eval.vaultAlias)
 	}
 
-	// Optional non-secret vault and item title enrichment (log metadata only;
+	// Optional non-secret vault and item metadata enrichment (log metadata only;
 	// Personal/Employee vaults and out-of-scope vaults are never enriched).
+	// In privacy.strip_pii mode, free-form catalog strings (vault names, item
+	// titles, tags) are omitted because they may contain human names; only known
+	// categorical item categories are retained.
 	canEnrich := p.cfg.Catalog != nil && !eval.vaultOutOfScope && !strings.EqualFold(eval.primaryVaultType, "P")
-	if canEnrich && eval.primaryVaultID != "" {
+	if canEnrich && !p.cfg.StripPII && eval.primaryVaultID != "" {
 		if vMeta, ok := p.cfg.Catalog.LookupVault(eval.primaryVaultID); ok {
 			b.add("onepassword.vault.name", vMeta.Name)
 		}
@@ -347,10 +350,14 @@ func (p *Processor) project(
 			}
 			if canEnrich {
 				if iMeta, ok := p.cfg.Catalog.LookupItem(itemID); ok {
-					b.add("onepassword.item.title", iMeta.Title)
-					b.add("onepassword.item.category", iMeta.Category)
-					if len(iMeta.Tags) > 0 {
-						b.add("onepassword.item.tags", strings.Join(iMeta.Tags, ","))
+					if p.cfg.StripPII {
+						b.add("onepassword.item.category", strictItemCategory(iMeta.Category))
+					} else {
+						b.add("onepassword.item.title", iMeta.Title)
+						b.add("onepassword.item.category", iMeta.Category)
+						if len(iMeta.Tags) > 0 {
+							b.add("onepassword.item.tags", strings.Join(iMeta.Tags, ","))
+						}
 					}
 				}
 			}
@@ -672,6 +679,9 @@ func extractTargetID(t Target, stripPII bool) string {
 }
 
 func extractTargetName(t Target, stripPII bool) string {
+	if stripPII {
+		return ""
+	}
 	switch {
 	case t.ServiceAccount != nil && strings.TrimSpace(t.ServiceAccount.Name) != "":
 		return strings.TrimSpace(t.ServiceAccount.Name)
@@ -681,13 +691,70 @@ func extractTargetName(t Target, stripPII bool) string {
 		return strings.TrimSpace(t.Group.Name)
 	case t.Report != nil && strings.TrimSpace(t.Report.Name) != "":
 		return strings.TrimSpace(t.Report.Name)
-	case t.User != nil && !stripPII && strings.TrimSpace(t.User.Name) != "":
+	case t.User != nil && strings.TrimSpace(t.User.Name) != "":
 		return strings.TrimSpace(t.User.Name)
-	case t.Account != nil && !stripPII && strings.TrimSpace(t.Account.Name) != "":
+	case t.Account != nil && strings.TrimSpace(t.Account.Name) != "":
 		return strings.TrimSpace(t.Account.Name)
 	default:
 		return ""
 	}
+}
+
+// knownStrictItemCategories lists bounded 1Password item categories (normalised
+// by stripping underscores, hyphens, and spaces and lowercasing) permitted in
+// privacy.strip_pii mode.
+var knownStrictItemCategories = map[string]struct{}{
+	"login":                {},
+	"securenote":           {},
+	"creditcard":           {},
+	"cryptowallet":         {},
+	"identity":             {},
+	"password":             {},
+	"document":             {},
+	"apicredential":        {},
+	"apicredentials":       {},
+	"bankaccount":          {},
+	"database":             {},
+	"driverlicense":        {},
+	"email":                {},
+	"emailaccount":         {},
+	"medicalrecord":        {},
+	"membership":           {},
+	"outdoorlicense":       {},
+	"passport":             {},
+	"rewards":              {},
+	"rewardprogram":        {},
+	"router":               {},
+	"wirelessrouter":       {},
+	"server":               {},
+	"sshkey":               {},
+	"socialsecuritynumber": {},
+	"softwarelicense":      {},
+	"person":               {},
+	"custom":               {},
+	"unsupported":          {},
+}
+
+func strictItemCategory(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
+		if r == '_' || r == '-' || r == ' ' {
+			continue
+		}
+		if r >= 'A' && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	if _, ok := knownStrictItemCategories[b.String()]; ok {
+		return trimmed
+	}
+	return ""
 }
 
 func compactJSONString(raw json.RawMessage) string {

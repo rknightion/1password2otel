@@ -39,7 +39,7 @@ Failed or timed-out actions and sign-ins:
   | onepassword_outcome_result=~"^(failure|timeout)$"
 ```
 
-When `enrichment.mode` is set to `catalog_file` or `sdk`, Loki structured metadata also carries `onepassword_item_title`, `onepassword_item_category`, `onepassword_item_tags`, and `onepassword_vault_name` for non-Personal vaults. Control-plane mutations promote `onepassword_target_id`, `onepassword_target_name`, `onepassword_diff_type`, `onepassword_diff_old`, and `onepassword_diff_new` when `privacy.strip_pii` is `false`.
+When `enrichment.mode` is set to `catalog_file` or `sdk`, Loki structured metadata also carries `onepassword_item_title`, `onepassword_item_category`, `onepassword_item_tags`, and `onepassword_vault_name` for non-Personal vaults when `privacy.strip_pii` is `false` (under `privacy.strip_pii: true`, free-form catalog fields are omitted and only known categorical `onepassword_item_category` values are emitted). Control-plane mutations promote `onepassword_target_id`, `onepassword_target_name`, `onepassword_diff_type`, `onepassword_diff_old`, and `onepassword_diff_new` when `privacy.strip_pii` is `false`.
 
 ## Service-account quota note
 

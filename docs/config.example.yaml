@@ -47,7 +47,7 @@ enrichment:
   # synced out-of-band (supports canonical v1 JSON, `op item list --format json`,
   # or `agent-cred list` array exports). Keeps zero vault keys inside the poller.
   # mode: catalog_file
-  # catalog_file: /etc/1password2otel/catalog.json
+  # catalog_file: /etc/1password2otel/catalog/catalog.json
   # refresh_interval: 5m
   # retain_deleted: true
   #

@@ -56,7 +56,7 @@ func buildBinary(t *testing.T) string {
 		cmd := exec.Command("go", "build", "-ldflags", "-X main.version=v0.1.0-proof -X main.commit=deadbeef", "-o", bin, "../../cmd/1password2otel")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			sharedBinErr = fmt.Errorf("build binary: %v\n%s", err, string(out))
+			sharedBinErr = fmt.Errorf("build binary: %w\n%s", err, string(out))
 			return
 		}
 		sharedBinPath = bin
