@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -33,21 +34,12 @@ type MetadataSnapshot struct {
 	Items  map[string]ItemMetadata
 }
 
-type sdkVaultLister interface {
-	List(ctx context.Context, params ...sdk.VaultListParams) ([]sdk.VaultOverview, error)
-}
-
-type sdkItemLister interface {
-	List(ctx context.Context, vaultID string, filters ...sdk.ItemListFilter) ([]sdk.ItemOverview, error)
-}
-
 // SDKMetadataClient fetches non-secret vault and item overviews via the
 // official 1Password Go SDK using a Service Account token. It only calls
 // Vaults.List and Items.List (overviews) and never calls Items.Get or
 // Secrets.Resolve.
 type SDKMetadataClient struct {
-	vaults sdkVaultLister
-	items  sdkItemLister
+	client *sdk.Client
 }
 
 // NewSDKMetadataClient initializes a 1Password Go SDK client scoped to the
@@ -69,20 +61,23 @@ func NewSDKMetadataClient(ctx context.Context, serviceAccountToken, version stri
 	if err != nil {
 		return nil, fmt.Errorf("onepassword sdk: init client: %w", err)
 	}
-	return newSDKMetadataClient(client.Vaults(), client.Items()), nil
+	return newSDKMetadataClient(client), nil
 }
 
-func newSDKMetadataClient(vaults sdkVaultLister, items sdkItemLister) *SDKMetadataClient {
-	return &SDKMetadataClient{vaults: vaults, items: items}
+func newSDKMetadataClient(client *sdk.Client) *SDKMetadataClient {
+	return &SDKMetadataClient{client: client}
 }
 
 // FetchMetadata lists accessible non-Personal vaults and their item overviews.
 // When vaultFilter is non-empty, only vaults whose IDs appear in vaultFilter
 // are listed. Personal/Employee vaults are always excluded.
 func (c *SDKMetadataClient) FetchMetadata(ctx context.Context, vaultFilter []string) (MetadataSnapshot, error) {
-	if c == nil || c.vaults == nil || c.items == nil {
+	if c == nil || c.client == nil || c.client.Vaults() == nil || c.client.Items() == nil {
 		return MetadataSnapshot{}, errors.New("onepassword sdk: metadata client is not initialized")
 	}
+
+	// The SDK finalizer releases the session even if a list API is still in use.
+	defer runtime.KeepAlive(c.client)
 
 	var allow map[string]struct{}
 	if len(vaultFilter) > 0 {
@@ -95,7 +90,7 @@ func (c *SDKMetadataClient) FetchMetadata(ctx context.Context, vaultFilter []str
 		}
 	}
 
-	vaultOverviews, err := c.vaults.List(ctx)
+	vaultOverviews, err := c.client.Vaults().List(ctx)
 	if err != nil {
 		return MetadataSnapshot{}, fmt.Errorf("onepassword sdk: list vaults: %w", err)
 	}
@@ -123,7 +118,7 @@ func (c *SDKMetadataClient) FetchMetadata(ctx context.Context, vaultFilter []str
 			snap.Vaults[vaultID] = VaultMetadata{ID: vaultID, Name: name}
 		}
 
-		items, err := c.items.List(ctx, vaultID)
+		items, err := c.client.Items().List(ctx, vaultID)
 		if err != nil {
 			return MetadataSnapshot{}, fmt.Errorf("onepassword sdk: list items in vault %s: %w", vaultID, err)
 		}
