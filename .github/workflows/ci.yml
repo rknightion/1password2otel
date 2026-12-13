@@ -57,6 +57,8 @@ jobs:
         run: just --dump --dump-format json > /dev/null </dev/null
       - name: Run local Go gate
         run: just check </dev/null
+      - name: Test alert rules
+        run: just alerts-ci </dev/null
 
   lint:
     name: golangci-lint
