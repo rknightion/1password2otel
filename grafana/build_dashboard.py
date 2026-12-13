@@ -292,8 +292,10 @@ def build_folder() -> dict[str, Any]:
 
 
 def build_dashboard() -> dict[str, Any]:
-    vault_fmt = "{{if .onepassword_vault_alias}}{{.onepassword_vault_alias}}{{else}}{{.onepassword_vault_type_description}}{{end}}"
+    vault_fmt = "{{if .onepassword_vault_alias}}{{.onepassword_vault_alias}}{{else if .onepassword_vault_name}}{{.onepassword_vault_name}}{{else}}{{.onepassword_vault_type_description}}{{end}}"
     actor_fmt = "{{if .onepassword_actor_name}}{{.onepassword_actor_name}}{{else}}{{.onepassword_actor_id}}{{end}}"
+    item_fmt = "{{if .onepassword_item_title}}{{.onepassword_item_title}} ({{.onepassword_item_id}}){{else}}{{.onepassword_item_id}}{{end}}"
+    target_fmt = "{{if .onepassword_target_name}}{{.onepassword_target_name}}{{else}}{{.onepassword_target_id}}{{end}}"
 
     elements: dict[str, Any] = {
         # --- Tab 1: Pipeline Health & Completeness ---
@@ -542,20 +544,20 @@ def build_dashboard() -> dict[str, Any]:
         "panel-16": logs_panel(
             16,
             "Recent credential accesses (vault-item-usage)",
-            "Formatted vault item fetches, reveals, copies, fills, and edits. Expand any row for full structured metadata.",
-            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category="vault-item-usage" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) vault={vault_fmt} item={{{{.onepassword_item_id}}}} client={{{{.onepassword_client_name}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
+            "Formatted vault item fetches, reveals, copies, fills, and edits with optional item title/category enrichment and host context. Expand any row for full structured metadata.",
+            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category="vault-item-usage" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) vault={vault_fmt} item={item_fmt}{{{{if .onepassword_item_category}}}} [{{{{.onepassword_item_category}}}}]{{{{end}}}}{{{{if .onepassword_item_version}}}} v{{{{.onepassword_item_version}}}}{{{{end}}}}{{{{if .onepassword_device_name}}}} host={{{{.onepassword_device_name}}}}{{{{end}}}} client={{{{.onepassword_client_name}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
         "panel-17": logs_panel(
             17,
             "Vault permissions, service accounts, OAuth, and policy changes",
-            "Control-plane mutations affecting vault ACLs, Service Accounts, OAuth apps, and security policies.",
-            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category=~"^(vault|vault-item|service-account|oauth-app|policy|group|user)$" | onepassword_action=~".*\\\\.(create|delete|update|grant|revoke|export|purge|rename)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) category={{{{.onepassword_category}}}} vault={vault_fmt} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
+            "Control-plane mutations affecting vault ACLs, Service Accounts, OAuth apps, and security policies with target identity and diff type.",
+            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category=~"^(vault|vault-item|service-account|oauth-app|policy|group|user)$" | onepassword_action=~".*\\\\.(create|delete|update|grant|revoke|export|purge|rename)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) target={target_fmt} ({{{{.onepassword_target_type}}}}){{{{if .onepassword_diff_type}}}} diff={{{{.onepassword_diff_type}}}}{{{{end}}}} vault={vault_fmt}{{{{if .onepassword_device_name}}}} host={{{{.onepassword_device_name}}}}{{{{end}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
         "panel-18": logs_panel(
             18,
             "Failed or timed-out actions and sign-ins",
             "All 1Password audit events with failure or timeout outcomes.",
-            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_outcome_result=~"^(failure|timeout)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} reason={{{{.onepassword_outcome_reason}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) ip={{{{.onepassword_location_ip_address}}}} city={{{{.onepassword_location_city}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
+            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_outcome_result=~"^(failure|timeout)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} reason={{{{.onepassword_outcome_reason}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}){{{{if .onepassword_item_id}}}} item={item_fmt}{{{{else if .onepassword_target_id}}}} target={target_fmt}{{{{end}}}}{{{{if .onepassword_device_name}}}} host={{{{.onepassword_device_name}}}}{{{{end}}}} ip={{{{.onepassword_location_ip_address}}}} city={{{{.onepassword_location_city}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
         # --- Tab 3: SIEM & Activity Breakdown ---
         "panel-21": timeseries_panel(
@@ -613,8 +615,8 @@ def build_dashboard() -> dict[str, Any]:
         "panel-25": logs_panel(
             25,
             "Sign-in and delegated session activity",
-            "Sign-in evaluations and delegated session creations with client, OS, location, and outcome.",
-            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category=~"^(sign-in|user)$" | onepassword_action=~"^(sign-in\\\\..*|user\\\\.delegated-session\\\\..*)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} stage={{{{.onepassword_sign_in_stage}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) client={{{{.onepassword_client_name}}}} os={{{{.onepassword_os_name}}}} city={{{{.onepassword_location_city}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
+            "Sign-in evaluations and delegated session creations with host, client, OS, location, and outcome.",
+            f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category=~"^(sign-in|user)$" | onepassword_action=~"^(sign-in\\\\..*|user\\\\.delegated-session\\\\..*)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} stage={{{{.onepassword_sign_in_stage}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}){{{{if .onepassword_device_name}}}} host={{{{.onepassword_device_name}}}}{{{{end}}}} client={{{{.onepassword_client_name}}}} os={{{{.onepassword_os_name}}}} city={{{{.onepassword_location_city}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
     }
 

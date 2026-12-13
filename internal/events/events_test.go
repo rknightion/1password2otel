@@ -236,3 +236,214 @@ func TestProcessorScopedModeAndStripPIIZeroCanaryLeak(t *testing.T) {
 		t.Fatalf("unknown category decision = %+v, want unclassified", dec)
 	}
 }
+
+type stubCatalog struct {
+	vaults map[string]VaultMeta
+	items  map[string]ItemMeta
+}
+
+func (s stubCatalog) LookupItem(itemID string) (ItemMeta, bool) {
+	m, ok := s.items[itemID]
+	return m, ok
+}
+
+func (s stubCatalog) LookupVault(vaultID string) (VaultMeta, bool) {
+	m, ok := s.vaults[vaultID]
+	return m, ok
+}
+
+func TestProcessorCatalogEnrichmentTargetsDiffAndPersonalVaultGuard(t *testing.T) {
+	cat := stubCatalog{
+		vaults: map[string]VaultMeta{
+			"VLT_AUTO":     {Name: "Automation Vault"},
+			"VLT_PERSONAL": {Name: "Should Never Appear"},
+		},
+		items: map[string]ItemMeta{
+			"ITEM_AUTO_1": {Title: "Grafana SA Token", Category: "API_CREDENTIAL", Tags: []string{"camden", "prod"}},
+			"ITEM_PERS_1": {Title: "Personal Bank Login", Category: "LOGIN", Tags: []string{"private"}},
+		},
+	}
+
+	proc := NewProcessor(ProcessorConfig{
+		Mode:            "tenant",
+		Vaults:          map[string]string{},
+		ServiceAccounts: map[string]string{"SA_1": "agents-host"},
+		IgnoreSelfOAuth: true,
+		StripPII:        false,
+		ActorIDMode:     "raw",
+		Catalog:         cat,
+	})
+	observed := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	// 1. Shared user-created vault item gets enriched with title/category/tags/vault.name,
+	// while metric VaultAlias remains bounded ("other") because scope.vaults has no static alias.
+	autoUsage := json.RawMessage(`{
+		"id": "EVT_AUTO_1",
+		"insert_time": "2026-12-13T09:59:50Z",
+		"category": "vault-item-usage",
+		"action": "vault-item.concealed-field.reveal",
+		"actor": {"type": "service-account", "id": "SA_1", "name": "agents-host"},
+		"targets": [
+			{"type": "vault", "id": "VLT_AUTO", "vault": {"id": "VLT_AUTO", "type": "U", "type_description": "user-created"}},
+			{"type": "vault-item", "id": "ITEM_AUTO_1", "vault_item": {"id": "ITEM_AUTO_1", "version": 3}}
+		],
+		"outcome": {"result": "success"}
+	}`)
+	dec, err := proc.Process(autoUsage, observed)
+	if err != nil {
+		t.Fatalf("Process autoUsage: %v", err)
+	}
+	attrs := attrMap(dec.Record.Attributes)
+	if attrs["onepassword.item.title"] != "Grafana SA Token" {
+		t.Fatalf("item.title = %q, want Grafana SA Token", attrs["onepassword.item.title"])
+	}
+	if attrs["onepassword.item.category"] != "API_CREDENTIAL" {
+		t.Fatalf("item.category = %q, want API_CREDENTIAL", attrs["onepassword.item.category"])
+	}
+	if attrs["onepassword.item.tags"] != "camden,prod" {
+		t.Fatalf("item.tags = %q, want camden,prod", attrs["onepassword.item.tags"])
+	}
+	if attrs["onepassword.vault.name"] != "Automation Vault" {
+		t.Fatalf("vault.name = %q, want Automation Vault", attrs["onepassword.vault.name"])
+	}
+	if dec.Record.VaultAlias != "other" {
+		t.Fatalf("metric VaultAlias must stay bounded ('other'), got %q", dec.Record.VaultAlias)
+	}
+
+	// 2. Personal/Employee vault ("P") MUST NEVER be enriched from catalog even in tenant mode.
+	persUsage := json.RawMessage(`{
+		"id": "EVT_PERS_1",
+		"insert_time": "2026-12-13T09:59:55Z",
+		"category": "vault-item-usage",
+		"action": "vault-item.fill",
+		"actor": {"type": "user", "id": "U_1", "name": "Alice Example"},
+		"targets": [
+			{"type": "vault", "id": "VLT_PERSONAL", "vault": {"id": "VLT_PERSONAL", "type": "P", "type_description": "personal/employee"}},
+			{"type": "vault-item", "id": "ITEM_PERS_1", "vault_item": {"id": "ITEM_PERS_1", "version": 1}}
+		],
+		"outcome": {"result": "success"}
+	}`)
+	dec, err = proc.Process(persUsage, observed)
+	if err != nil {
+		t.Fatalf("Process persUsage: %v", err)
+	}
+	attrs = attrMap(dec.Record.Attributes)
+	if _, leaked := attrs["onepassword.item.title"]; leaked {
+		t.Fatalf("personal vault item must never be enriched, got title=%q", attrs["onepassword.item.title"])
+	}
+	if _, leaked := attrs["onepassword.vault.name"]; leaked {
+		t.Fatalf("personal vault must never be enriched, got vault.name=%q", attrs["onepassword.vault.name"])
+	}
+
+	// 3. Control-plane vault.access.grant promotes target name/email/id and scrubbed compact diff.
+	grantEv := json.RawMessage(`{
+		"id": "EVT_GRANT_1",
+		"insert_time": "2026-12-13T09:59:58Z",
+		"category": "vault",
+		"action": "vault.access.grant",
+		"actor": {"type": "user", "id": "U_ADMIN", "name": "Admin Example"},
+		"targets": [
+			{"type": "vault", "id": "VLT_AUTO", "vault": {"id": "VLT_AUTO", "type": "U", "type_description": "user-created"}},
+			{"type": "group", "id": "GRP_OPS", "group": {"id": "GRP_OPS", "name": "Platform Ops"}}
+		],
+		"diff": {
+			"type": "group-vault-access-change",
+			"old_value": {"permissions": ["view_items"]},
+			"new_value": {"permissions": ["view_items", "create_items"], "note": "Bearer SUPERSECRET123456"}
+		},
+		"outcome": {"result": "success"}
+	}`)
+	dec, err = proc.Process(grantEv, observed)
+	if err != nil {
+		t.Fatalf("Process grantEv: %v", err)
+	}
+	attrs = attrMap(dec.Record.Attributes)
+	if attrs["onepassword.target.type"] != "group" || attrs["onepassword.target.id"] != "GRP_OPS" || attrs["onepassword.target.name"] != "Platform Ops" {
+		t.Fatalf("target attrs = type=%q id=%q name=%q", attrs["onepassword.target.type"], attrs["onepassword.target.id"], attrs["onepassword.target.name"])
+	}
+	if attrs["onepassword.diff.old"] != `{"permissions":["view_items"]}` {
+		t.Fatalf("diff.old = %q", attrs["onepassword.diff.old"])
+	}
+	if !strings.Contains(attrs["onepassword.diff.new"], "[REDACTED_TOKEN]") || strings.Contains(attrs["onepassword.diff.new"], "SUPERSECRET123456") {
+		t.Fatalf("diff.new should scrub bearer token, got %q", attrs["onepassword.diff.new"])
+	}
+}
+
+func TestProcessorStrictPIIOmitsFreeFormCatalogEnrichment(t *testing.T) {
+	cat := stubCatalog{
+		vaults: map[string]VaultMeta{
+			"VLT_AUTO": {Name: "Alice Example Vault"},
+		},
+		items: map[string]ItemMeta{
+			"ITEM_SAFE_CAT": {Title: "Alice Example Token", Category: "API_CREDENTIAL", Tags: []string{"Alice Example", "prod"}},
+			"ITEM_FREE_CAT": {Title: "Alice Example Login", Category: "Alice Example", Tags: []string{"owner:Alice Example"}},
+		},
+	}
+
+	proc := NewProcessor(ProcessorConfig{
+		Mode:            "scoped",
+		Vaults:          map[string]string{"VLT_AUTO": "automation"},
+		ServiceAccounts: map[string]string{"SA_1": "agents-host"},
+		IgnoreSelfOAuth: true,
+		StripPII:        true,
+		ActorIDMode:     "hmac",
+		HMACKey:         bytes.Repeat([]byte{0x77}, 32),
+		Catalog:         cat,
+	})
+	observed := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	ev1 := json.RawMessage(`{
+		"id": "EVT_STRICT_CAT_1",
+		"insert_time": "2026-12-13T09:59:50Z",
+		"category": "vault-item-usage",
+		"action": "vault-item.concealed-field.reveal",
+		"actor": {"type": "service-account", "id": "SA_1", "name": "Alice Example"},
+		"targets": [
+			{"type": "vault", "id": "VLT_AUTO", "vault": {"id": "VLT_AUTO", "type": "U", "type_description": "user-created"}},
+			{"type": "vault-item", "id": "ITEM_SAFE_CAT", "vault_item": {"id": "ITEM_SAFE_CAT", "version": 2}}
+		],
+		"outcome": {"result": "success"}
+	}`)
+	dec, err := proc.Process(ev1, observed)
+	if err != nil {
+		t.Fatalf("Process ev1: %v", err)
+	}
+	attrs := attrMap(dec.Record.Attributes)
+	for _, forbidden := range []string{"onepassword.vault.name", "onepassword.item.title", "onepassword.item.tags"} {
+		if val, ok := attrs[forbidden]; ok {
+			t.Fatalf("strict StripPII must omit %s, got %q", forbidden, val)
+		}
+	}
+	if attrs["onepassword.item.category"] != "API_CREDENTIAL" {
+		t.Fatalf("strict StripPII should retain safe categorical item.category, got %q", attrs["onepassword.item.category"])
+	}
+	if attrs["onepassword.vault.alias"] != "automation" {
+		t.Fatalf("strict StripPII should keep static vault.alias, got %q", attrs["onepassword.vault.alias"])
+	}
+	for _, a := range dec.Record.Attributes {
+		if strings.Contains(a.Value, "Alice Example") {
+			t.Fatalf("strict StripPII leaked human name in %s=%q", a.Key, a.Value)
+		}
+	}
+
+	ev2 := json.RawMessage(`{
+		"id": "EVT_STRICT_CAT_2",
+		"insert_time": "2026-12-13T09:59:52Z",
+		"category": "vault-item-usage",
+		"action": "vault-item.concealed-field.reveal",
+		"actor": {"type": "service-account", "id": "SA_1"},
+		"targets": [
+			{"type": "vault", "id": "VLT_AUTO", "vault": {"id": "VLT_AUTO", "type": "U"}},
+			{"type": "vault-item", "id": "ITEM_FREE_CAT", "vault_item": {"id": "ITEM_FREE_CAT", "version": 1}}
+		],
+		"outcome": {"result": "success"}
+	}`)
+	dec2, err := proc.Process(ev2, observed)
+	if err != nil {
+		t.Fatalf("Process ev2: %v", err)
+	}
+	attrs2 := attrMap(dec2.Record.Attributes)
+	if val, ok := attrs2["onepassword.item.category"]; ok {
+		t.Fatalf("strict StripPII must reject free-form custom item.category, got %q", val)
+	}
+}

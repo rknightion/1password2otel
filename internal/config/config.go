@@ -69,6 +69,7 @@ type Config struct {
 	Polling     PollingConfig     `yaml:"polling"`
 	Scope       ScopeConfig       `yaml:"scope"`
 	Privacy     PrivacyConfig     `yaml:"privacy"`
+	Enrichment  EnrichmentConfig  `yaml:"enrichment,omitempty"`
 	State       StateConfig       `yaml:"state"`
 	OTLP        OTLPConfig        `yaml:"otlp"`
 	Admin       AdminConfig       `yaml:"admin"`
@@ -138,6 +139,27 @@ type PrivacyConfig struct {
 	HMACKeyEnv    string `yaml:"hmac_key_env,omitempty"`
 }
 
+// EnrichmentConfig controls optional non-secret vault and item title enrichment
+// via either a decoupled read-only catalog file or the 1Password Go SDK.
+type EnrichmentConfig struct {
+	Mode                    string   `yaml:"mode,omitempty"` // "none" | "catalog_file" | "sdk"
+	CatalogFile             string   `yaml:"catalog_file,omitempty"`
+	ServiceAccountTokenFile string   `yaml:"service_account_token_file,omitempty"`
+	ServiceAccountTokenEnv  string   `yaml:"service_account_token_env,omitempty"`
+	Vaults                  []string `yaml:"vaults,omitempty"`
+	RefreshInterval         Duration `yaml:"refresh_interval,omitempty"`
+	RetainDeleted           *bool    `yaml:"retain_deleted,omitempty"`
+}
+
+// RetainDeletedEntries reports whether historical item/vault titles should be
+// retained across catalog refreshes (defaults to true).
+func (e EnrichmentConfig) RetainDeletedEntries() bool {
+	if e.RetainDeleted == nil {
+		return true
+	}
+	return *e.RetainDeleted
+}
+
 // StateConfig controls local checkpoint and lock placement.
 type StateConfig struct {
 	Directory       string `yaml:"directory,omitempty"`
@@ -175,10 +197,11 @@ type AdminConfig struct {
 // Secrets holds resolved sensitive material in memory only. Its String and
 // GoString methods always return a redacted placeholder.
 type Secrets struct {
-	OAuthClientID     string
-	OAuthClientSecret string
-	HMACKey           []byte
-	OTLPAuthHeader    string
+	OAuthClientID       string
+	OAuthClientSecret   string
+	HMACKey             []byte
+	OTLPAuthHeader      string
+	ServiceAccountToken string
 }
 
 // String prevents accidental secret disclosure via fmt formatting.
@@ -320,6 +343,9 @@ func applyDefaults(cfg *Config) {
 	if cfg.Admin.Listen == "" {
 		cfg.Admin.Listen = "127.0.0.1:8080"
 	}
+	if strings.TrimSpace(cfg.Enrichment.Mode) == "" {
+		cfg.Enrichment.Mode = "none"
+	}
 }
 
 func validateAndResolve(cfg Config, lookupEnv func(string) (string, bool)) (*Resolved, error) {
@@ -377,6 +403,12 @@ func validateAndResolve(cfg Config, lookupEnv func(string) (string, bool)) (*Res
 		return nil, err
 	}
 
+	// 4b. Optional item/vault metadata enrichment (none | catalog_file | sdk).
+	saToken, err := validateEnrichment(&cfg.Enrichment, lookupEnv)
+	if err != nil {
+		return nil, err
+	}
+
 	// 5. State directory & dedup bounds.
 	stateDir := strings.TrimSpace(cfg.State.Directory)
 	if stateDir == "" {
@@ -405,10 +437,11 @@ func validateAndResolve(cfg Config, lookupEnv func(string) (string, bool)) (*Res
 		MetricsEndpoint: metricsEP,
 		Headers:         headers,
 		Secrets: Secrets{
-			OAuthClientID:     clientID,
-			OAuthClientSecret: clientSecret,
-			HMACKey:           hmacKey,
-			OTLPAuthHeader:    otlpAuth,
+			OAuthClientID:       clientID,
+			OAuthClientSecret:   clientSecret,
+			HMACKey:             hmacKey,
+			OTLPAuthHeader:      otlpAuth,
+			ServiceAccountToken: saToken,
 		},
 	}, nil
 }
@@ -530,6 +563,70 @@ func validatePrivacy(p *PrivacyConfig, lookupEnv func(string) (string, bool)) ([
 		return nil, fmt.Errorf("config: privacy HMAC key must be at least %d bytes, got %d", MinHMACKeyBytes, len(raw))
 	}
 	return raw, nil
+}
+
+func validateEnrichment(e *EnrichmentConfig, lookupEnv func(string) (string, bool)) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(e.Mode))
+	if mode == "" {
+		mode = "none"
+	}
+	e.Mode = mode
+
+	catFile := strings.TrimSpace(e.CatalogFile)
+	saFile := strings.TrimSpace(e.ServiceAccountTokenFile)
+	saEnv := strings.TrimSpace(e.ServiceAccountTokenEnv)
+
+	switch mode {
+	case "none":
+		if catFile != "" || saFile != "" || saEnv != "" || len(e.Vaults) > 0 {
+			return "", errors.New("config: enrichment.mode 'none' must not set catalog_file, service_account_token_*, or vaults")
+		}
+		return "", nil
+
+	case "catalog_file":
+		if catFile == "" {
+			return "", errors.New("config: enrichment.catalog_file is required when enrichment.mode is 'catalog_file'")
+		}
+		if saFile != "" || saEnv != "" || len(e.Vaults) > 0 {
+			return "", errors.New("config: enrichment.mode 'catalog_file' must not set service_account_token_* or vaults")
+		}
+		e.CatalogFile = filepath.Clean(catFile)
+		if e.RefreshInterval == 0 {
+			e.RefreshInterval = Duration(5 * time.Minute)
+		}
+		if e.RefreshInterval.Std() < 10*time.Second || e.RefreshInterval.Std() > 24*time.Hour {
+			return "", fmt.Errorf("config: enrichment.refresh_interval for catalog_file must be between 10s and 24h, got %s", e.RefreshInterval.Std())
+		}
+		return "", nil
+
+	case "sdk":
+		if catFile != "" {
+			return "", errors.New("config: enrichment.mode 'sdk' must not set catalog_file")
+		}
+		token, err := resolveRequiredSecret("enrichment.service_account_token", saFile, saEnv, lookupEnv)
+		if err != nil {
+			return "", err
+		}
+		if e.RefreshInterval == 0 {
+			e.RefreshInterval = Duration(15 * time.Minute)
+		}
+		if e.RefreshInterval.Std() < time.Minute || e.RefreshInterval.Std() > 24*time.Hour {
+			return "", fmt.Errorf("config: enrichment.refresh_interval for sdk must be between 1m and 24h, got %s", e.RefreshInterval.Std())
+		}
+		cleanedVaults := make([]string, 0, len(e.Vaults))
+		for i, v := range e.Vaults {
+			trimmed := strings.TrimSpace(v)
+			if trimmed == "" {
+				return "", fmt.Errorf("config: enrichment.vaults[%d] must not be empty", i)
+			}
+			cleanedVaults = append(cleanedVaults, trimmed)
+		}
+		e.Vaults = cleanedVaults
+		return token, nil
+
+	default:
+		return "", fmt.Errorf("config: enrichment.mode must be 'none', 'catalog_file', or 'sdk', got %q", e.Mode)
+	}
 }
 
 // normalizeHMACKeyBytes preserves raw binary 32-byte keys (such as `openssl rand 32`)
