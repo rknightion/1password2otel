@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate Grafana Schema V2 dashboard and folder resources for 1password2otel.
 
 Uses only the Python standard library so generation and drift checks run
@@ -885,9 +884,15 @@ def render(obj: dict[str, Any]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate or verify 1password2otel Grafana Schema V2 resources.")
-    parser.add_argument("--check", action="store_true", help="Exit non-zero if committed dashboards drifted.")
-    parser.add_argument("--out", type=Path, default=OUT_DIR, help="Output directory (default: dashboards/).")
+    parser = argparse.ArgumentParser(
+        description="Generate or verify 1password2otel Grafana Schema V2 resources."
+    )
+    parser.add_argument(
+        "--check", action="store_true", help="Exit non-zero if committed dashboards drifted."
+    )
+    parser.add_argument(
+        "--out", type=Path, default=OUT_DIR, help="Output directory (default: dashboards/)."
+    )
     args = parser.parse_args()
 
     targets = {
