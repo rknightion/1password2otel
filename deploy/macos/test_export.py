@@ -2,12 +2,12 @@
 
 import json
 import os
-from pathlib import Path
 import plistlib
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
@@ -29,8 +29,13 @@ class ExportTest(unittest.TestCase):
             shutil.copy2(HERE / name, home)
         remote = home / "poller's catalog"
         remote.mkdir()
-        config = dict(account="ACCOUNT", vault_id="TEST_VAULT", ssh_alias="DEST",
-                      remote_dir=str(remote), remote_group=os.getgid())
+        config = {
+            "account": "ACCOUNT",
+            "vault_id": "TEST_VAULT",
+            "ssh_alias": "DEST",
+            "remote_dir": str(remote),
+            "remote_group": os.getgid(),
+        }
         settings = home / "settings.json"
         settings.write_text(json.dumps(config))
         for name, body in {
@@ -52,34 +57,56 @@ class ExportTest(unittest.TestCase):
             stub.chmod(0o700)
 
         def run(*args, op_exit=0, cut="no"):
-            env = dict(HOME=str(home), PATH=f"{home}:/usr/bin:/bin", OP_EXIT=str(op_exit),
-                       CUT=cut, ACCOUNT_FLAGS="" if args else " --account ACCOUNT")
+            env = {
+                "HOME": str(home),
+                "PATH": f"{home}:/usr/bin:/bin",
+                "OP_EXIT": str(op_exit),
+                "CUT": cut,
+                "ACCOUNT_FLAGS": "" if args else " --account ACCOUNT",
+            }
             if not args:
-                env.update(OP_SERVICE_ACCOUNT_TOKEN="ignored", OP_CONNECT_HOST="ignored",
-                           OP_CONNECT_TOKEN="ignored")
-            return subprocess.run(args or [home / "refresh.command"], env=env,
-                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                env.update(
+                    OP_SERVICE_ACCOUNT_TOKEN="ignored",
+                    OP_CONNECT_HOST="ignored",
+                    OP_CONNECT_TOKEN="ignored",
+                )
+            return subprocess.run(
+                args or [home / "refresh.command"],
+                check=False,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=10,
+            )
 
-        (home / "jq").symlink_to(shutil.which("jq"))
+        jq = shutil.which("jq")
+        assert jq is not None, "jq not found on PATH"
+        (home / "jq").symlink_to(jq)
         output = remote / "personal.json"
         stamp = home / "last-export"
         result = run()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(output.read_text()), [
-            dict(id="ITEM", title="Sample", category="LOGIN", tags=["example"])])
+        self.assertEqual(
+            json.loads(output.read_text()),
+            [{"id": "ITEM", "title": "Sample", "category": "LOGIN", "tags": ["example"]}],
+        )
         self.assertEqual(output.stat().st_mode & 0o777, 0o440)
         self.assertEqual(output.stat().st_gid, os.getgid())
         self.assertEqual(stamp.stat().st_mode & 0o777, 0o600)
         self.assertRegex(stamp.read_text(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ success$")
         prior = output.stat().st_ino
-        for failure in [dict(op_exit=1), dict(cut="yes")]:
+        for failure in [{"op_exit": 1}, {"cut": "yes"}]:
             self.assertNotEqual(run(**failure).returncode, 0)
             self.assertEqual(output.stat().st_ino, prior)
             self.assertRegex(stamp.read_text(), r"Z failure$")
             self.assertEqual(list(remote.iterdir()), [output])
 
         (home / "op-called").unlink()
-        for invalid in [dict(account=" "), dict(remote_dir="relative"), dict(remote_group=1.5)]:
+        for invalid in [
+            {"account": " "},
+            {"remote_dir": "relative"},
+            {"remote_group": 1.5},
+        ]:
             settings.write_text(json.dumps(config | invalid))
             self.assertNotEqual(run().returncode, 0)
             self.assertFalse((home / "op-called").exists())

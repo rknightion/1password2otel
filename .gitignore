@@ -27,3 +27,9 @@ docs/assets/
 # Local macOS catalogue export settings and status
 deploy/macos/settings.json
 deploy/macos/last-export
+
+# Local Python development environment and caches
+/.venv/
+/.ruff_cache/
+/.pytest_cache/
+__pycache__/

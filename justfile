@@ -13,28 +13,54 @@ promtool_version := "v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b
 default:
     @just --list </dev/null
 
-# Download Go dependencies.
+# Install pinned tools and download Go dependencies.
 setup:
     go mod download
+    uv sync --locked
 
-# Format Go files and this justfile in place.
+# Format Go files, Python files, and this justfile in place.
 [group('dev')]
 fmt:
     find . -name '*.go' -not -path './.tools/*' -not -path './codex/*' -not -path './vendor/*' -exec gofmt -w {} +
+    uv run --locked ruff format
     just --fmt </dev/null
 
 # Check formatting without changing files.
 [group('check')]
 [no-exit-message]
-fmt-check:
+fmt-check: go-fmt-check python-fmt-check
+
+[no-exit-message]
+[private]
+go-fmt-check:
     files="$(find . -name '*.go' -not -path './.tools/*' -not -path './codex/*' -not -path './vendor/*' -exec gofmt -l {} +)"; test -z "$files" || { echo "Go files require formatting:"; echo "$files"; exit 1; }
     just --fmt --check </dev/null
 
-# Check Go packages with go vet.
+[no-exit-message]
+[private]
+python-fmt-check:
+    uv run --locked ruff format --check
+
+# Check Go packages with go vet and Python files with Ruff.
 [group('check')]
 [no-exit-message]
-lint:
+lint: go-lint python-lint
+
+[no-exit-message]
+[private]
+go-lint:
     pkgs=(); while IFS= read -r dir; do pkgs+=("$dir"); done < <(find . -name '*.go' -not -path './.tools/*' -not -path './codex/*' -not -path './vendor/*' -exec dirname {} + | sort -u); [ ${#pkgs[@]} -eq 0 ] || go vet "${pkgs[@]}"
+
+[no-exit-message]
+[private]
+python-lint:
+    uv run --locked ruff check
+
+# Type-check Python files with ty.
+[group('check')]
+[no-exit-message]
+typecheck:
+    uv run --locked ty check
 
 # Build the local binary.
 [group('build')]
@@ -71,10 +97,16 @@ build-linux-arm64: (_build-linux "arm64")
 build-static: build-linux-amd64 build-linux-arm64
     (cd dist && sha256sum 1password2otel-linux-amd64 1password2otel-linux-arm64 > SHA256SUMS)
 
-# Run race-enabled Go tests and exercise the CLI.
+# Run Python tests with pytest.
 [group('check')]
 [no-exit-message]
-test: build test-race
+python-test:
+    uv run --locked python -B -m pytest
+
+# Run race-enabled Go tests, exercise the CLI, and run Python tests.
+[group('check')]
+[no-exit-message]
+test: build test-race python-test
     ./bin/1password2otel --version | grep -Ex '1password2otel .+'
     ./bin/1password2otel --help
 
@@ -100,13 +132,13 @@ vuln:
 # Regenerate Grafana Schema V2 dashboards from grafana/build_dashboard.py.
 [group('gen')]
 grafana:
-    python3 grafana/build_dashboard.py
+    uv run --locked python grafana/build_dashboard.py
 
 # Fail if committed Grafana Schema V2 dashboards drifted from grafana/build_dashboard.py.
 [group('check')]
 [no-exit-message]
 grafana-check:
-    python3 grafana/build_dashboard.py --check
+    uv run --locked python -B grafana/build_dashboard.py --check
 
 # Run promtool unit tests for Prometheus alert rules when promtool is installed.
 [group('check')]
@@ -124,9 +156,13 @@ alerts-ci:
 clean:
     rm -rf bin dist
 
+# Run the Python slice of the gate, also run by hosted CI.
+[group('check')]
+python-check: python-fmt-check python-lint typecheck python-test grafana-check
+
 # Run the local gate.
 [group('check')]
-check: fmt-check lint test mod-verify grafana-check
+check: fmt-check lint typecheck test mod-verify grafana-check
 
 # Run the full CI superset (semconv-check requires a Docker daemon for otel/weaver).
 [group('check')]

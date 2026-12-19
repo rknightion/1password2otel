@@ -53,12 +53,35 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.59.0"
+      - uses: rknightion/.github/.github/actions/setup-uv@328084f2c0f92919a1fb4216dd2423fe2cf05842 # v1.52.0
+      - name: Install zsh for macOS export tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+      - run: uv sync --locked </dev/null
       - name: Check justfile dump
         run: just --dump --dump-format json > /dev/null </dev/null
-      - name: Run local Go gate
+      - name: Run local gate
         run: just check </dev/null
       - name: Test alert rules
         run: just alerts-ci </dev/null
+
+  python-check:
+    name: Python helpers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.59.0"
+      - uses: rknightion/.github/.github/actions/setup-uv@328084f2c0f92919a1fb4216dd2423fe2cf05842 # v1.52.0
+      - name: Install zsh for macOS export tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+      - run: uv sync --locked </dev/null
+      - run: just python-check </dev/null
 
   lint:
     name: golangci-lint
@@ -154,13 +177,14 @@ jobs:
     timeout-minutes: 5
     if: always()
     permissions: {}
-    needs: [changes, build-test, semconv-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
+    needs: [changes, build-test, python-check, semconv-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
     steps:
       - name: Require each gate or its explicit skip
         env:
           CHANGES: ${{ needs.changes.result }}
           APP: ${{ needs.changes.outputs.app }}
           BUILD_TEST: ${{ needs.build-test.result }}
+          PYTHON_CHECK: ${{ needs.python-check.result }}
           SEMCONV_CHECK: ${{ needs.semconv-check.result }}
           LINT: ${{ needs.lint.result }}
           GOVULNCHECK: ${{ needs.govulncheck.result }}
@@ -189,6 +213,7 @@ jobs:
             pr_expected=success
           fi
           require_result build-test "$BUILD_TEST" "$build_expected"
+          require_result python-check "$PYTHON_CHECK" success
           require_result semconv-check "$SEMCONV_CHECK" "$build_expected"
           require_result lint "$LINT" success
           require_result govulncheck "$GOVULNCHECK" success
