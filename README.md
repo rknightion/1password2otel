@@ -29,7 +29,7 @@ flowchart LR
 
 ### Container image
 
-Signed multi-arch distroless images (`linux/amd64`, `linux/arm64`) are published to GHCR at `ghcr.io/rknightion/1password2otel:latest` (or pin a release version without the leading `v`, for example `:0.1.0`; `:main` tracks development builds). See [deploy/compose/docker-compose.yaml](deploy/compose/docker-compose.yaml) for a hardened non-root (`65532:65532`) Compose stack.
+Signed multi-arch distroless images (`linux/amd64`, `linux/arm64`) are published to GHCR at `ghcr.io/rknightion/1password2otel:latest` (or pin a version from [Releases](https://github.com/rknightion/1password2otel/releases) without the leading `v`; `:main` tracks development builds). See [deploy/compose/docker-compose.yaml](deploy/compose/docker-compose.yaml) for a hardened non-root (`65532:65532`) Compose stack.
 
 ```sh
 docker run --rm \
