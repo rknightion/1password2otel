@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/rknightion/1password2otel/compare/v0.1.0...v0.2.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* tighten transport settings for API and OTLP requests ([#65](https://github.com/rknightion/1password2otel/issues/65))
+
+### Bug Fixes
+
+* tighten transport settings for API and OTLP requests ([#65](https://github.com/rknightion/1password2otel/issues/65)) ([bf1e6c9](https://github.com/rknightion/1password2otel/commit/bf1e6c96651c39e3075cedd715cd1930ae41dba3))
+
 ## [0.1.0](https://github.com/rknightion/1password2otel/compare/v0.1.0...v0.1.0) (2026-12-13)
 
 
