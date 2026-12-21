@@ -60,6 +60,10 @@ Every credential uses `*_file` XOR `*_env` (specifying both fails validation). S
 | `otlp.headers` | Empty | `key: value` map | Extra OTLP headers (`Authorization` is rejected; use `otlp.auth`) |
 | `admin.listen` | `127.0.0.1:8080` | Loopback `host:port` or `"disabled"` | Loopback-only `/healthz` listener |
 
+## Redirects
+
+The OAuth, Events API and OTLP clients do not follow HTTP redirects. A `3xx` response is reported as a failed request, so set `otlp.endpoint` or the per-signal endpoints to the final URL.
+
 ## Environment precedence
 
 Standard OpenTelemetry environment variables are honoured when the corresponding YAML key is unset. Explicit YAML values always win:
@@ -68,6 +72,8 @@ Standard OpenTelemetry environment variables are honoured when the corresponding
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` -> per-signal overrides
 - `OTEL_EXPORTER_OTLP_HEADERS` -> merged under `otlp.headers`
 - `OTEL_RESOURCE_ATTRIBUTES` -> attached to OTLP Resources (`service.version` is always stripped from the Metrics Resource and pinned to the binary version on the Logs Resource)
+
+The OTLP TLS certificate variables (such as `OTEL_EXPORTER_OTLP_CERTIFICATE`) are not read. To trust a private CA, add it to the system trust store or set `SSL_CERT_FILE`.
 
 ## Scope and privacy modes
 

@@ -91,6 +91,7 @@ func NewLogExporter(cfg LogExporterConfig) (*LogExporter, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: timeout}
 	}
+	hc = telemetry.WithoutRedirects(hc)
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()

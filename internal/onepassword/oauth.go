@@ -91,6 +91,14 @@ type TokenManagerConfig struct {
 	OnRefresh func(result, statusClass string)
 }
 
+// withoutRedirects returns a copy of hc that hands 3xx responses back to the
+// caller, so credentials are only ever sent to the configured URL.
+func withoutRedirects(hc *http.Client) *http.Client {
+	c := *hc
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
+}
+
 // NewTokenManager validates cfg and builds a TokenManager.
 func NewTokenManager(cfg TokenManagerConfig) (*TokenManager, error) {
 	baseURL, err := ValidateBaseURL(cfg.BaseURL)
@@ -109,6 +117,7 @@ func NewTokenManager(cfg TokenManagerConfig) (*TokenManager, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 15 * time.Second}
 	}
+	hc = withoutRedirects(hc)
 	clk := cfg.Clock
 	if clk == nil {
 		clk = time.Now

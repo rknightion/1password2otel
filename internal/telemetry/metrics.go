@@ -5,6 +5,7 @@ package telemetry
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"runtime"
@@ -22,7 +23,12 @@ import (
 	"github.com/rknightion/1password2otel/internal/telemetry/semconv"
 )
 
-const serviceName = "1password2otel"
+const (
+	serviceName = "1password2otel"
+
+	// defaultExportTimeout matches the OTLP exporter's own default.
+	defaultExportTimeout = 10 * time.Second
+)
 
 var (
 	pollDurationBuckets  = []float64{0.1, 0.5, 1, 2.5, 5, 10, 30, 60}
@@ -140,11 +146,14 @@ func New(ctx context.Context, cfg Config) (*Metrics, error) {
 }
 
 func newOTLPMetricExporter(ctx context.Context, cfg Config, m *Metrics) (sdkmetric.Exporter, error) {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = defaultExportTimeout
+	}
+	// A supplied client replaces the exporter's own, so it carries the timeout.
 	opts := []otlpmetrichttp.Option{
 		otlpmetrichttp.WithEndpointURL(cfg.MetricsEndpoint),
-	}
-	if cfg.Timeout > 0 {
-		opts = append(opts, otlpmetrichttp.WithTimeout(cfg.Timeout))
+		otlpmetrichttp.WithHTTPClient(WithoutRedirects(&http.Client{Timeout: timeout})),
 	}
 	if strings.EqualFold(cfg.Compression, "none") {
 		opts = append(opts, otlpmetrichttp.WithCompression(otlpmetrichttp.NoCompression))
@@ -166,12 +175,13 @@ func newOTLPMetricExporter(ctx context.Context, cfg Config, m *Metrics) (sdkmetr
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: init otlp metric exporter: %w", err)
 	}
-	return &observingMetricExporter{Exporter: base, metrics: m}, nil
+	return &observingMetricExporter{Exporter: base, metrics: m, timeout: timeout}, nil
 }
 
 type observingMetricExporter struct {
 	sdkmetric.Exporter
 	metrics *Metrics
+	timeout time.Duration
 }
 
 func (e *observingMetricExporter) Export(ctx context.Context, rm *metricdata.ResourceMetrics) error {
@@ -180,7 +190,10 @@ func (e *observingMetricExporter) Export(ctx context.Context, rm *metricdata.Res
 	if rm != nil && rm.Resource != nil {
 		rm.Resource = stripResourceAttr(rm.Resource, "service.version")
 	}
-	err := e.Exporter.Export(ctx, rm)
+	// Bound the whole export, retries included.
+	exportCtx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+	err := e.Exporter.Export(exportCtx, rm)
 	if e.metrics != nil {
 		if err != nil {
 			e.metrics.RecordExportRequest(ctx, "metrics", "error")
