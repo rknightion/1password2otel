@@ -62,7 +62,7 @@ Every credential uses `*_file` XOR `*_env` (specifying both fails validation). S
 
 ## OTLP transport
 
-When `otlp.auth`, `otlp.headers` or an OTLP headers environment variable is set, every OTLP endpoint must use `https`. Plain `http` is then accepted only for `localhost` and loopback addresses. A collector that needs no auth or headers can use `http` on any host.
+When `otlp.auth` is set, or an OTLP headers environment variable supplies `Authorization`, the endpoints that receive it must use `https`. Plain `http` is then accepted only for `localhost` and loopback addresses. Without authentication, `http` works with any host, including with other headers such as a tenant ID.
 
 ## Redirects
 

@@ -763,15 +763,27 @@ func validateOTLP(o *OTLPConfig, lookupEnv func(string) (string, bool)) (logsEP,
 		return "", "", nil, "", err
 	}
 
-	// Auth and headers may carry secrets, so they need TLS off the local host.
-	// The metrics exporter reads OTEL_EXPORTER_OTLP_METRICS_HEADERS itself.
-	hasSecrets := authHeader != "" || len(headers) > 0
-	envMetricsHeaders, _ := lookupEnv("OTEL_EXPORTER_OTLP_METRICS_HEADERS")
-	if hasSecrets && isRemotePlaintext(logsEP) {
-		return "", "", nil, "", errors.New("config: the OTLP logs endpoint must use https when otlp.auth or headers are set (http is allowed only on loopback)")
+	// Authorization needs TLS off the local host. It comes from otlp.auth or, as
+	// otlp.headers rejects it, from a headers environment variable. Other
+	// headers, such as a tenant ID, may go over http.
+	hasAuth := authHeader != ""
+	for name := range headers {
+		hasAuth = hasAuth || strings.EqualFold(name, "authorization")
 	}
-	if (hasSecrets || strings.TrimSpace(envMetricsHeaders) != "") && isRemotePlaintext(metricsEP) {
-		return "", "", nil, "", errors.New("config: the OTLP metrics endpoint must use https when otlp.auth or headers are set (http is allowed only on loopback)")
+	// With no other headers, the metrics exporter reads this variable itself.
+	metricsAuth := hasAuth
+	if len(headers) == 0 {
+		raw, _ := lookupEnv("OTEL_EXPORTER_OTLP_METRICS_HEADERS")
+		for entry := range strings.SplitSeq(raw, ",") {
+			name, _, ok := strings.Cut(entry, "=")
+			metricsAuth = metricsAuth || (ok && strings.EqualFold(strings.TrimSpace(name), "authorization"))
+		}
+	}
+	if hasAuth && isRemotePlaintext(logsEP) {
+		return "", "", nil, "", errors.New("config: the OTLP logs endpoint must use https when it takes authentication (http is allowed only on loopback)")
+	}
+	if metricsAuth && isRemotePlaintext(metricsEP) {
+		return "", "", nil, "", errors.New("config: the OTLP metrics endpoint must use https when it takes authentication (http is allowed only on loopback)")
 	}
 
 	return logsEP, metricsEP, headers, authHeader, nil
