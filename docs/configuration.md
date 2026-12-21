@@ -60,6 +60,10 @@ Every credential uses `*_file` XOR `*_env` (specifying both fails validation). S
 | `otlp.headers` | Empty | `key: value` map | Extra OTLP headers (`Authorization` is rejected; use `otlp.auth`) |
 | `admin.listen` | `127.0.0.1:8080` | Loopback `host:port` or `"disabled"` | Loopback-only `/healthz` listener |
 
+## OTLP transport
+
+When `otlp.auth`, `otlp.headers` or an OTLP headers environment variable is set, every OTLP endpoint must use `https`. Plain `http` is then accepted only for `localhost` and loopback addresses. A collector that needs no auth or headers can use `http` on any host.
+
 ## Redirects
 
 The OAuth, Events API and OTLP clients do not follow HTTP redirects. A `3xx` response is reported as a failed request, so set `otlp.endpoint` or the per-signal endpoints to the final URL.

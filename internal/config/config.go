@@ -763,7 +763,29 @@ func validateOTLP(o *OTLPConfig, lookupEnv func(string) (string, bool)) (logsEP,
 		return "", "", nil, "", err
 	}
 
+	// Auth and headers may carry secrets, so they need TLS off the local host.
+	// The metrics exporter reads OTEL_EXPORTER_OTLP_METRICS_HEADERS itself.
+	hasSecrets := authHeader != "" || len(headers) > 0
+	envMetricsHeaders, _ := lookupEnv("OTEL_EXPORTER_OTLP_METRICS_HEADERS")
+	if hasSecrets && isRemotePlaintext(logsEP) {
+		return "", "", nil, "", errors.New("config: the OTLP logs endpoint must use https when otlp.auth or headers are set (http is allowed only on loopback)")
+	}
+	if (hasSecrets || strings.TrimSpace(envMetricsHeaders) != "") && isRemotePlaintext(metricsEP) {
+		return "", "", nil, "", errors.New("config: the OTLP metrics endpoint must use https when otlp.auth or headers are set (http is allowed only on loopback)")
+	}
+
 	return logsEP, metricsEP, headers, authHeader, nil
+}
+
+// isRemotePlaintext reports whether a validated OTLP URL uses http to a host
+// other than localhost or a loopback address.
+func isRemotePlaintext(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return !strings.EqualFold(u.Hostname(), "localhost") && (ip == nil || !ip.IsLoopback())
 }
 
 func resolveOTLPAuth(a OTLPAuthConfig, lookupEnv func(string) (string, bool)) (string, error) {
