@@ -113,6 +113,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Second}
 	}
+	hc = withoutRedirects(hc)
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
 		ua = defaultUserAgent
