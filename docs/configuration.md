@@ -77,7 +77,7 @@ Standard OpenTelemetry environment variables are honoured when the corresponding
 - `OTEL_EXPORTER_OTLP_HEADERS` -> merged under `otlp.headers`
 - `OTEL_RESOURCE_ATTRIBUTES` -> attached to OTLP Resources (`service.version` is always stripped from the Metrics Resource and pinned to the binary version on the Logs Resource)
 
-The OTLP TLS certificate variables (such as `OTEL_EXPORTER_OTLP_CERTIFICATE`) are not read. To trust a private CA, add it to the system trust store or set `SSL_CERT_FILE`.
+`OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY` and their `OTEL_EXPORTER_OTLP_METRICS_` variants apply to metrics export only. Log export uses the system trust store (or `SSL_CERT_FILE`) and sends no client certificate.
 
 ## Scope and privacy modes
 
