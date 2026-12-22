@@ -19,7 +19,7 @@ jobs:
   changes:
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/changes.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/changes.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
     with:
       vended-paths: |
         .agents/skills/**
@@ -53,7 +53,7 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.60.0"
-      - uses: rknightion/.github/.github/actions/setup-uv@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+      - uses: rknightion/.github/.github/actions/setup-uv@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
       - name: Install zsh for macOS export tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
       - run: uv sync --locked </dev/null
@@ -77,7 +77,7 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.60.0"
-      - uses: rknightion/.github/.github/actions/setup-uv@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+      - uses: rknightion/.github/.github/actions/setup-uv@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
       - name: Install zsh for macOS export tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
       - run: uv sync --locked </dev/null
@@ -126,27 +126,27 @@ jobs:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
   actionlint:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/actionlint.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
   dependency-review:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
   zizmor:
     permissions:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
     with:
       enforce: true
 
