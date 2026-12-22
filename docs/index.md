@@ -11,7 +11,7 @@ description: Standalone Go poller for the 1Password Business Events API v3 expor
 - **Durable at-least-once delivery**: Persists an exclusive `flock`-protected checkpoint (`checkpoint.json`) only after the OTLP log backend acknowledges every batch, with a bounded salted deduplication set across overlapping poll windows and zero raw audit payloads stored on local disk.
 - **Deterministic privacy and scoping**: Defaults to full tenant SIEM visibility (including target metadata and scrubbed control-plane `diff` values) while suppressing its own 15-minute OAuth token noise (`ignore_self_oauth_tokens: true`). Supports opt-in fail-closed vault and service-account scoping, structural PII stripping at decode time, and keyed HMAC-SHA256 actor correlation (`h1:<32-hex>`).
 - **Optional metadata enrichment** adds item titles, categories, tags and shared vault names to logs only. Use a JSON file, the 1Password SDK or both. Personal and Employee item enrichment requires an explicit opt-in.
-- **Quiet account vs broken pipeline**: Tracks `poll_last_success_timestamp_seconds` and `stream_caught_up` separately from `checkpoint_timestamp_seconds`, so a quiet account never pages as a broken feed.
+- **Quiet account vs broken pipeline**: Tracks `io_m7kni_exporter_collector_last_success_timestamp_seconds` and `stream_caught_up` separately from `checkpoint_timestamp_seconds`, so a quiet account never pages as a broken feed.
 - **Low-cardinality metrics**: Omits `service.version` from the Metrics Resource (publishing it via `onepassword2otel.build_info`) and maps Service Accounts and vaults to bounded static aliases (capped at 32 entries).
 
 ## Quick start

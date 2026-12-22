@@ -42,7 +42,7 @@ groups:
       - id: result
         type: string
         stability: development
-        brief: Bounded outcome classification for poll cycles, OAuth refreshes, and OTLP exports.
+        brief: Bounded outcome classification for OAuth refreshes and OTLP exports.
         examples: ["ok"]
       - id: endpoint
         type:

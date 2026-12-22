@@ -2,6 +2,30 @@
 
 package semconv
 
+// IoM7kniExporterCollectorDuration is the histogram io.m7kni.exporter.collector.duration: Time one collection took, whether it succeeded or failed.
+// Attributes: error.type, io.m7kni.exporter.collector.name.
+const (
+	IoM7kniExporterCollectorDurationName        = "io.m7kni.exporter.collector.duration"
+	IoM7kniExporterCollectorDurationUnit        = "s"
+	IoM7kniExporterCollectorDurationDescription = "Time one collection took, whether it succeeded or failed."
+)
+
+// IoM7kniExporterCollectorErrors is the counter io.m7kni.exporter.collector.errors: Errors a collector met, including those that did not fail the whole collection.
+// Attributes: error.type, io.m7kni.exporter.collector.name.
+const (
+	IoM7kniExporterCollectorErrorsName        = "io.m7kni.exporter.collector.errors"
+	IoM7kniExporterCollectorErrorsUnit        = "{error}"
+	IoM7kniExporterCollectorErrorsDescription = "Errors a collector met, including those that did not fail the whole collection."
+)
+
+// IoM7kniExporterCollectorLastSuccessTimestamp is the gauge io.m7kni.exporter.collector.last_success.timestamp: Unix time at which the collector last finished a collection without failing.
+// Attributes: io.m7kni.exporter.collector.name.
+const (
+	IoM7kniExporterCollectorLastSuccessTimestampName        = "io.m7kni.exporter.collector.last_success.timestamp"
+	IoM7kniExporterCollectorLastSuccessTimestampUnit        = "s"
+	IoM7kniExporterCollectorLastSuccessTimestampDescription = "Unix time at which the collector last finished a collection without failing."
+)
+
 // AutomationUsage is the counter onepassword2otel.automation.usage: Automation vault and service-account item read/write counts by configured aliases.
 // Attributes: action_group, principal_alias, vault_alias.
 const (
@@ -94,22 +118,6 @@ const (
 	PaginationResetsName        = "onepassword2otel.pagination.resets"
 	PaginationResetsUnit        = "{reset}"
 	PaginationResetsDescription = "Count of mid-slice pagination token resets and adaptive catch-up slice halvings."
-)
-
-// PollDuration is the histogram onepassword2otel.poll.duration: End-to-end wall-clock duration of each poll cycle.
-// Attributes: result.
-const (
-	PollDurationName        = "onepassword2otel.poll.duration"
-	PollDurationUnit        = "s"
-	PollDurationDescription = "End-to-end wall-clock duration of each poll cycle."
-)
-
-// PollLastSuccessTimestamp is the gauge onepassword2otel.poll.last_success.timestamp: Unix epoch timestamp of the last completed HTTP 200 poll cycle, including 0-event quiet polls.
-// Attributes: region.
-const (
-	PollLastSuccessTimestampName        = "onepassword2otel.poll.last_success.timestamp"
-	PollLastSuccessTimestampUnit        = "s"
-	PollLastSuccessTimestampDescription = "Unix epoch timestamp of the last completed HTTP 200 poll cycle, including 0-event quiet polls."
 )
 
 // PollRequests is the counter onepassword2otel.poll.requests: Upstream 1Password API HTTP requests by logical endpoint and status class.

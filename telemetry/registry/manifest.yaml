@@ -3,3 +3,8 @@ file_format: definition_manifest/2.0
 name: 1password2otel
 description: Operational metrics and bounded metric attributes emitted by 1password2otel.
 schema_url: https://github.com/rknightion/1password2otel/telemetry/0.1.0
+dependencies:
+  - schema_url: https://opentelemetry.io/schemas/1.43.0
+    registry_path: https://github.com/open-telemetry/semantic-conventions/archive/refs/tags/v1.43.0.zip[model]
+  - schema_url: https://github.com/rknightion/.github/telemetry/0.1.0
+    registry_path: https://github.com/rknightion/.github.git@v1.59.0[telemetry/registry]

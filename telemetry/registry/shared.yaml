@@ -1,0 +1,9 @@
+# Names every exporter shares, from the registry in rknightion/.github. Weaver leaves out a
+# dependency's definitions unless they are referenced or imported here.
+imports:
+  metrics:
+    - io.m7kni.exporter.collector.last_success.timestamp
+    - io.m7kni.exporter.collector.duration
+    - io.m7kni.exporter.collector.errors
+  attribute_groups:
+    - registry.io.m7kni.exporter

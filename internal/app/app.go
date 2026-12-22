@@ -99,7 +99,7 @@ func Run(ctx context.Context, cfgPath string, build BuildInfo, logger *slog.Logg
 		return err
 	}
 
-	catLayers, err := initCatalog(runCtx, resolved, build, logger, true)
+	catLayers, err := initCatalog(runCtx, resolved, build, logger, metrics, true)
 	if err != nil {
 		return err
 	}
@@ -328,7 +328,7 @@ func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, befor
 	if err != nil {
 		return poller.BackfillSummary{}, err
 	}
-	catLayers, err := initCatalog(ctx, resolved, build, logger, false)
+	catLayers, err := initCatalog(ctx, resolved, build, logger, nil, false)
 	if err != nil {
 		return poller.BackfillSummary{}, err
 	}
@@ -412,10 +412,12 @@ func initCatalog(
 	resolved *config.Resolved,
 	build BuildInfo,
 	logger *slog.Logger,
+	metrics *telemetry.Metrics,
 	periodic bool,
 ) (catalog.Layered, error) {
 	e := resolved.Config.Enrichment
-	start := func(source string, refresh func(context.Context) error, store *catalog.Store) {
+	start := func(source, collector string, refresh func(context.Context) error, store *catalog.Store) {
+		refresh = metrics.ObserveRefresh(collector, refresh)
 		if periodic {
 			catalog.StartPeriodicRefresh(ctx, e.RefreshInterval.Std(), refresh, store, source, logger)
 		} else if err := refresh(ctx); err != nil {
@@ -435,14 +437,14 @@ func initCatalog(
 			return nil, err
 		}
 		store := catalog.NewStore(e.RetainDeletedEntries())
-		start("sdk", catalog.NewSDKRefresher(sdkClient, e.Vaults, store).Refresh, store)
+		start("sdk", telemetry.CollectorMetadataSDK, catalog.NewSDKRefresher(sdkClient, e.Vaults, store).Refresh, store)
 		layers = append(layers, store)
 	default:
 		return nil, fmt.Errorf("app: unsupported enrichment mode %q", e.Mode)
 	}
 	if e.CatalogFile != "" {
 		store := catalog.NewStore(e.RetainDeletedEntries())
-		start("catalog_file", catalog.NewFileRefresher(e.CatalogFile, store).Refresh, store)
+		start("catalog_file", telemetry.CollectorMetadataCatalogFile, catalog.NewFileRefresher(e.CatalogFile, store).Refresh, store)
 		layers = append(layers, store)
 	}
 	return layers, nil

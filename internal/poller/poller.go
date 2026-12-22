@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -188,7 +189,7 @@ func (p *Poller) PollOnce(ctx context.Context) error {
 		lookback := min(p.cfg.InitialLookback, retentionLimit-retentionSafetyPad)
 		p.store.ForceScanWatermark(now.Add(-lookback))
 		if err := p.store.Save(); err != nil {
-			p.metrics.RecordPollCycle(ctx, p.clock().Sub(startWall), false)
+			p.recordCollection(ctx, startWall, err)
 			return err
 		}
 	}
@@ -203,7 +204,7 @@ func (p *Poller) PollOnce(ctx context.Context) error {
 		p.metrics.RecordRetentionGap(ctx)
 		p.store.ForceScanWatermark(oldestRetained)
 		if err := p.store.Save(); err != nil {
-			p.metrics.RecordPollCycle(ctx, p.clock().Sub(startWall), false)
+			p.recordCollection(ctx, startWall, err)
 			return err
 		}
 	}
@@ -234,7 +235,7 @@ func (p *Poller) PollOnce(ctx context.Context) error {
 		err := p.pollSlice(ctx, wm, sliceEnd, catchUp)
 		if err != nil {
 			p.metrics.SetStreamCaughtUp(false)
-			p.metrics.RecordPollCycle(ctx, p.clock().Sub(startWall), false)
+			p.recordCollection(ctx, startWall, err)
 			return err
 		}
 
@@ -245,8 +246,8 @@ func (p *Poller) PollOnce(ctx context.Context) error {
 
 		if !catchUp {
 			p.metrics.SetStreamCaughtUp(true)
-			p.metrics.SetLastPollSuccess(p.clock().UTC())
-			p.metrics.RecordPollCycle(ctx, p.clock().Sub(startWall), true)
+			p.metrics.SetLastSuccess(telemetry.CollectorAuditEvents, p.clock().UTC())
+			p.recordCollection(ctx, startWall, nil)
 			return nil
 		}
 	}
@@ -254,9 +255,26 @@ func (p *Poller) PollOnce(ctx context.Context) error {
 	// Still catching up after maxSlicesPerTick; mark poll success so PollStale
 	// does not fire while IngestionLagHigh / stream_caught_up=0 tracks catch-up.
 	p.metrics.SetStreamCaughtUp(false)
-	p.metrics.SetLastPollSuccess(p.clock().UTC())
-	p.metrics.RecordPollCycle(ctx, p.clock().Sub(startWall), true)
+	p.metrics.SetLastSuccess(telemetry.CollectorAuditEvents, p.clock().UTC())
+	p.recordCollection(ctx, startWall, nil)
 	return nil
+}
+
+func (p *Poller) recordCollection(ctx context.Context, start time.Time, err error) {
+	p.metrics.RecordCollection(ctx, telemetry.CollectorAuditEvents, p.clock().Sub(start), errorType(err))
+}
+
+// errorType prefers the upstream HTTP status, which is bounded.
+func errorType(err error) string {
+	var apiErr *onepassword.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 {
+		return strconv.Itoa(apiErr.StatusCode)
+	}
+	var oauthErr *onepassword.OAuthError
+	if errors.As(err, &oauthErr) && oauthErr.StatusCode >= 400 {
+		return strconv.Itoa(oauthErr.StatusCode)
+	}
+	return telemetry.ErrorType(err)
 }
 
 func (p *Poller) pollSlice(ctx context.Context, wm time.Time, sliceEnd *time.Time, catchUp bool) error {
@@ -387,6 +405,7 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 		dec, err := p.processor.Process(raw, observed)
 		if err != nil {
 			p.logger.Warn("failed to decode upstream audit event; skipping malformed record", "error", err.Error())
+			p.metrics.RecordCollectorError(ctx, telemetry.CollectorAuditEvents, telemetry.ErrorTypeDecode)
 			continue
 		}
 		if dec.InsertTime.After(maxInsert) {
