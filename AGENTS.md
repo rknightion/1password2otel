@@ -37,6 +37,8 @@ before judging tests, `diagnosing-bugs` before fixing a bug, `refactor-change` b
 rename, `write-docs` before docs, `github-actions-security-review` before a workflow change,
 `commit-and-pr` before a commit or pull request. `repo-conventions` wins where they differ, including
 test order and compatibility. For `review` or `code-review` use `pre-pr-review`.
+
+For metric names, attribute names and new configuration keys follow `.github/telemetry-names.md`.
 <!-- END vended: rknightion/.github -->
 
 Keep examples, tests, and fixtures strictly synthetic. Never commit credentials, OAuth tokens, real account/vault/item IDs, email addresses, hostnames, or public IP addresses in any tracked file, commit, issue, or pull request. Live API checks require explicit owner approval.
