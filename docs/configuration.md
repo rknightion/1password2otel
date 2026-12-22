@@ -153,7 +153,10 @@ Reference manifests are maintained in the repository:
 
 - `1password2otel --config <path>` - run the continuous poller daemon.
 - `1password2otel check --config <path> [--live] [--lookback <dur>] [--max-page-size <n>] [--dump-redacted-schema]` - validate config, secrets, and initial catalog load offline, or run a read-only live API probe without touching `checkpoint.lock`.
-- `1password2otel check --live --region <eu|us|ca|ent> [--client-id-file <path>] [--client-secret-file <path>] [--account <id>] [--lookback <dur>] [--max-page-size <n>] [--dump-redacted-schema]` - flag-only read-only API probe without a YAML config file (falls back to `OP_OAUTH_CLIENT_ID` and `OP_OAUTH_CLIENT_SECRET`).
+- `1password2otel check --live --region <eu|us|ca|ent> [--client-id-file <path>] [--client-secret-file <path>] [--account <id>] [--base-url <url>] [--timeout <dur>] [--lookback <dur>] [--max-page-size <n>] [--dump-redacted-schema]` - flag-only read-only API probe without a YAML config file (falls back to `OP_OAUTH_CLIENT_ID` and `OP_OAUTH_CLIENT_SECRET`).
+  - `--base-url` has no default, so the URL comes from `--region`. When set, it replaces the region URL and `--region` is not needed. It must use HTTPS, or HTTP on loopback only.
+  - `--timeout` is the HTTP request timeout. It defaults to `30s` and must be positive.
+  - With `--config`, `check` ignores both flags. Use `onepassword.base_url` to override the URL there.
 - `1password2otel healthcheck --config <path>` (or `--listen <host:port>`) - probe loopback `/healthz` for container `HEALTHCHECK`.
 - `1password2otel backfill --config <path> --since <RFC3339> --before <RFC3339>` - replay a bounded historical window using an ephemeral in-memory dedup set without modifying `checkpoint.json`.
 - `1password2otel --version` - print build version, commit, and build date.
