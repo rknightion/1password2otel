@@ -22,7 +22,7 @@ jobs:
       contents: write
       pull-requests: read
       checks: read
-    uses: rknightion/.github/.github/workflows/auto-rc.yml@81621dda098024bcc3b8ef6045fe8117327520ba # v1.58.0
+    uses: rknightion/.github/.github/workflows/auto-rc.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
     with:
       sha: ${{ github.event.workflow_run.head_sha }}
       image-ref: ghcr.io/rknightion/1password2otel
