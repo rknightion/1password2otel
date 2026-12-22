@@ -13,6 +13,9 @@ closed enum or a configured low-cardinality alias (capped at 32 entries).
 
 | Metric | Instrument | Unit | Attributes | Description |
 | --- | --- | --- | --- | --- |
+| `io.m7kni.exporter.collector.duration` | histogram | `s` | `error.type`, `io.m7kni.exporter.collector.name` | Time one collection took, whether it succeeded or failed. |
+| `io.m7kni.exporter.collector.errors` | counter | `{error}` | `error.type`, `io.m7kni.exporter.collector.name` | Errors a collector met, including those that did not fail the whole collection. |
+| `io.m7kni.exporter.collector.last_success.timestamp` | gauge | `s` | `io.m7kni.exporter.collector.name` | Unix time at which the collector last finished a collection without failing. |
 | `onepassword2otel.automation.usage` | counter | `{event}` | `action_group`, `principal_alias`, `vault_alias` | Automation vault and service-account item read/write counts by configured aliases. |
 | `onepassword2otel.build_info` | gauge | `{info}` | `commit`, `go_version`, `version` | Constant 1 build-info gauge carrying version, commit, and Go runtime version off the metrics Resource. |
 | `onepassword2otel.checkpoint.timestamp` | gauge | `s` | `region` | Unix epoch timestamp of last_event_insert_time (activity recency, not pipeline health). |
@@ -25,8 +28,6 @@ closed enum or a configured low-cardinality alias (capped at 32 entries).
 | `onepassword2otel.export.requests` | counter | `{request}` | `result`, `signal` | OTLP export batch requests by signal and result. |
 | `onepassword2otel.oauth.token.refresh` | counter | `{refresh}` | `result` | OAuth 2.0 client-credentials token exchange attempts by outcome. |
 | `onepassword2otel.pagination.resets` | counter | `{reset}` | `reason` | Count of mid-slice pagination token resets and adaptive catch-up slice halvings. |
-| `onepassword2otel.poll.duration` | histogram | `s` | `result` | End-to-end wall-clock duration of each poll cycle. |
-| `onepassword2otel.poll.last_success.timestamp` | gauge | `s` | `region` | Unix epoch timestamp of the last completed HTTP 200 poll cycle, including 0-event quiet polls. |
 | `onepassword2otel.poll.requests` | counter | `{request}` | `endpoint`, `status_class` | Upstream 1Password API HTTP requests by logical endpoint and status class. |
 | `onepassword2otel.process.start_time` | gauge | `s` |  | Unix epoch timestamp when the poller process started (cold-start alert fallback). |
 | `onepassword2otel.ratelimit.remaining` | gauge | `{request}` | `endpoint` | Last observed RateLimit-Remaining header reported by the 1Password API. |
@@ -88,6 +89,11 @@ Logical 1Password upstream API endpoint class.
 Go toolchain version reported by runtime.Version().
 Type `string`, for example `go1.27.5`.
 
+### `io.m7kni.exporter.collector.name`
+
+Name of the collector, the unit inside the exporter that fetches one area.
+Type `string`, for example `devices`.
+
 ### `outcome`
 
 Closed event outcome classification.
@@ -123,7 +129,7 @@ Configured 1Password regional API server.
 
 ### `result`
 
-Bounded outcome classification for poll cycles, OAuth refreshes, and OTLP exports.
+Bounded outcome classification for OAuth refreshes and OTLP exports.
 Type `string`, for example `ok`.
 
 ### `signal`

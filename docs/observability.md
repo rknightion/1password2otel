@@ -41,9 +41,30 @@ Alert rules live in [alerts/rules/1password2otel.yaml](https://github.com/rknigh
 | `OnePassword2OTelUnclassifiedDrops` | `warning` | `1password2otel-security` | `scoped` mode drops `unclassified` events for `15m` while polls are fresh |
 | `OnePassword2OTelPrivilegeOrServiceAccountChange` | `warning` | `1password2otel-security` | Any `vault_access`, `service_account`, or `oauth_admin` event is emitted while polls are fresh |
 
+## Collector metrics
+
+Three metrics use the names every exporter shares, with the attribute `io.m7kni.exporter.collector.name`:
+
+- `io.m7kni.exporter.collector.last_success.timestamp` is absent until the collector's first success.
+- `io.m7kni.exporter.collector.duration` records every collection, with `error.type` when it failed.
+- `io.m7kni.exporter.collector.errors` counts failed collections and skipped malformed records.
+
+The collectors are `audit_events` (the poll cycle), `metadata_sdk` and `metadata_catalog_file` (the enrichment refreshes, when configured). All three metrics also carry `region`. Other exporters report the same names, so queries join on `job` and `instance` to `onepassword2otel_process_start_time_seconds`.
+
+### Upgrading from 0.2.0
+
+The old names stop at once. The checkpoint file is unchanged, so no events are lost or repeated.
+
+| Old OTLP name | New OTLP name | Old Prometheus name | New Prometheus name |
+| --- | --- | --- | --- |
+| `onepassword2otel.poll.last_success.timestamp` | `io.m7kni.exporter.collector.last_success.timestamp` | `onepassword2otel_poll_last_success_timestamp_seconds` | `io_m7kni_exporter_collector_last_success_timestamp_seconds` |
+| `onepassword2otel.poll.duration` | `io.m7kni.exporter.collector.duration` | `onepassword2otel_poll_duration_seconds` | `io_m7kni_exporter_collector_duration_seconds` |
+| attribute `result` on the duration | attribute `error.type`, only on failure | label `result` | label `error_type` |
+| none | `io.m7kni.exporter.collector.errors` | none | `io_m7kni_exporter_collector_errors_total` |
+
 ## Quiet account vs broken pipeline
 
-| State | `time() - poll_last_success` | `stream_caught_up` | `export_requests{result="error"}` | `time() - checkpoint_timestamp` | Diagnosis |
+| State | `time() - last_success` | `stream_caught_up` | `export_requests{result="error"}` | `time() - checkpoint_timestamp` | Diagnosis |
 | --- | --- | --- | --- | --- | --- |
 | Quiet account (healthy) | `< 2 * interval` | `1` | `0` | Hours or days | Healthy - API and OAuth OK, zero new events |
 | Active account (healthy) | `< 2 * interval` | `1` | `0` | `< 2 * interval` | Healthy |

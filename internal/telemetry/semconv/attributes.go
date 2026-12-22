@@ -70,6 +70,9 @@ var (
 // GoVersionKey is go_version: Go toolchain version reported by runtime.Version().
 const GoVersionKey = attribute.Key("go_version")
 
+// IoM7kniExporterCollectorNameKey is io.m7kni.exporter.collector.name: Name of the collector, the unit inside the exporter that fetches one area.
+const IoM7kniExporterCollectorNameKey = attribute.Key("io.m7kni.exporter.collector.name")
+
 // OutcomeKey is outcome: Closed event outcome classification.
 const OutcomeKey = attribute.Key("outcome")
 
@@ -108,7 +111,7 @@ var (
 	RegionEnt = RegionKey.String("ent")
 )
 
-// ResultKey is result: Bounded outcome classification for poll cycles, OAuth refreshes, and OTLP exports.
+// ResultKey is result: Bounded outcome classification for OAuth refreshes and OTLP exports.
 const ResultKey = attribute.Key("result")
 
 // SignalKey is signal: OTLP telemetry signal class.

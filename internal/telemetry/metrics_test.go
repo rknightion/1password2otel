@@ -34,7 +34,7 @@ func TestMetricsResourceOmitsServiceVersionAndPublishesBuildInfo(t *testing.T) {
 	}
 	defer func() { _ = m.Shutdown(context.Background()) }()
 
-	// Before any poll succeeds, poll.last_success.timestamp and checkpoint.timestamp must be omitted.
+	// Before any poll succeeds, the collector last success and checkpoint.timestamp must be omitted.
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &rm); err != nil {
 		t.Fatalf("Collect: %v", err)
@@ -59,8 +59,8 @@ func TestMetricsResourceOmitsServiceVersionAndPublishesBuildInfo(t *testing.T) {
 	if !names[semconv.ProcessStartTimeName] {
 		t.Fatalf("missing %s", semconv.ProcessStartTimeName)
 	}
-	if names[semconv.PollLastSuccessTimestampName] {
-		t.Fatalf("%s must be omitted until first successful poll", semconv.PollLastSuccessTimestampName)
+	if names[semconv.IoM7kniExporterCollectorLastSuccessTimestampName] {
+		t.Fatalf("%s must be omitted until first successful poll", semconv.IoM7kniExporterCollectorLastSuccessTimestampName)
 	}
 	if names[semconv.CheckpointTimestampName] {
 		t.Fatalf("%s must be omitted until first event observed", semconv.CheckpointTimestampName)
@@ -68,7 +68,7 @@ func TestMetricsResourceOmitsServiceVersionAndPublishesBuildInfo(t *testing.T) {
 
 	// After recording a successful poll and lag observation, gauges and exact histogram buckets appear.
 	now := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
-	m.SetLastPollSuccess(now)
+	m.SetLastSuccess(CollectorAuditEvents, now)
 	m.SetCheckpointTimestamp(now.Add(-10 * time.Second))
 	m.SetStreamCaughtUp(true)
 	m.SetRateLimitRemaining("audit_events", 590)
@@ -103,7 +103,7 @@ func TestMetricsResourceOmitsServiceVersionAndPublishesBuildInfo(t *testing.T) {
 	if !foundLag {
 		t.Fatalf("missing %s histogram", semconv.EventIngestLagName)
 	}
-	if !names[semconv.PollLastSuccessTimestampName] || !names[semconv.RatelimitRemainingName] {
+	if !names[semconv.IoM7kniExporterCollectorLastSuccessTimestampName] || !names[semconv.RatelimitRemainingName] {
 		t.Fatalf("missing expected gauges after poll")
 	}
 }

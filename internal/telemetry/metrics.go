@@ -4,7 +4,9 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,8 +21,23 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 
 	"github.com/rknightion/1password2otel/internal/telemetry/semconv"
+)
+
+// Collector names carried on the shared collector metrics.
+const (
+	CollectorAuditEvents         = "audit_events"
+	CollectorMetadataSDK         = "metadata_sdk"
+	CollectorMetadataCatalogFile = "metadata_catalog_file"
+)
+
+// error.type values that are not an HTTP status code.
+const (
+	ErrorTypeDecode  = "decode"
+	ErrorTypeTimeout = "timeout"
+	ErrorTypeOther   = "_OTHER"
 )
 
 const (
@@ -58,23 +75,23 @@ type Config struct {
 	Reader sdkmetric.Reader
 }
 
-// Metrics owns the OTel SDK MeterProvider and all 19 Weaver-registered instruments.
+// Metrics owns the OTel SDK MeterProvider and the Weaver-registered instruments.
 type Metrics struct {
 	provider *sdkmetric.MeterProvider
 	region   attribute.KeyValue
 
 	// Observable gauge backing state.
-	mu              sync.RWMutex
-	startTimeSec    float64
-	hasPollSuccess  bool
-	lastPollSuccess float64
-	hasCheckpoint   bool
-	checkpointSec   float64
-	caughtUp        int64
-	ratelimitByEP   map[string]int64
+	mu            sync.RWMutex
+	startTimeSec  float64
+	lastSuccess   map[string]float64
+	hasCheckpoint bool
+	checkpointSec float64
+	caughtUp      int64
+	ratelimitByEP map[string]int64
 
 	// Synchronous instruments.
-	pollDuration     metric.Float64Histogram
+	collectorTime    metric.Float64Histogram
+	collectorErrors  metric.Int64Counter
 	pollRequests     metric.Int64Counter
 	paginationResets metric.Int64Counter
 	retentionGaps    metric.Int64Counter
@@ -101,6 +118,7 @@ func New(ctx context.Context, cfg Config) (*Metrics, error) {
 		startTimeSec:  float64(start.UnixNano()) / float64(time.Second),
 		caughtUp:      0,
 		ratelimitByEP: make(map[string]int64),
+		lastSuccess:   make(map[string]float64),
 	}
 
 	reader := cfg.Reader
@@ -119,7 +137,7 @@ func New(ctx context.Context, cfg Config) (*Metrics, error) {
 	res := resource.NewSchemaless(MetricsResourceAttributes(os.Getenv("OTEL_RESOURCE_ATTRIBUTES"))...)
 	views := []sdkmetric.View{
 		sdkmetric.NewView(
-			sdkmetric.Instrument{Name: semconv.PollDurationName},
+			sdkmetric.Instrument{Name: semconv.IoM7kniExporterCollectorDurationName},
 			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: pollDurationBuckets}},
 		),
 		sdkmetric.NewView(
@@ -267,15 +285,14 @@ func (m *Metrics) registerInstruments(build BuildMetadata) error {
 	}
 
 	if _, err = meter.Float64ObservableGauge(
-		semconv.PollLastSuccessTimestampName,
-		metric.WithUnit(semconv.PollLastSuccessTimestampUnit),
-		metric.WithDescription(semconv.PollLastSuccessTimestampDescription),
+		semconv.IoM7kniExporterCollectorLastSuccessTimestampName,
+		metric.WithUnit(semconv.IoM7kniExporterCollectorLastSuccessTimestampUnit),
+		metric.WithDescription(semconv.IoM7kniExporterCollectorLastSuccessTimestampDescription),
 		metric.WithFloat64Callback(func(_ context.Context, o metric.Float64Observer) error {
 			m.mu.RLock()
-			ok, ts := m.hasPollSuccess, m.lastPollSuccess
-			m.mu.RUnlock()
-			if ok {
-				o.Observe(ts, metric.WithAttributes(m.region))
+			defer m.mu.RUnlock()
+			for collector, ts := range m.lastSuccess {
+				o.Observe(ts, metric.WithAttributes(semconv.IoM7kniExporterCollectorNameKey.String(collector), m.region))
 			}
 			return nil
 		}),
@@ -331,10 +348,17 @@ func (m *Metrics) registerInstruments(build BuildMetadata) error {
 		return err
 	}
 
-	if m.pollDuration, err = meter.Float64Histogram(
-		semconv.PollDurationName,
-		metric.WithUnit(semconv.PollDurationUnit),
-		metric.WithDescription(semconv.PollDurationDescription),
+	if m.collectorTime, err = meter.Float64Histogram(
+		semconv.IoM7kniExporterCollectorDurationName,
+		metric.WithUnit(semconv.IoM7kniExporterCollectorDurationUnit),
+		metric.WithDescription(semconv.IoM7kniExporterCollectorDurationDescription),
+	); err != nil {
+		return err
+	}
+	if m.collectorErrors, err = meter.Int64Counter(
+		semconv.IoM7kniExporterCollectorErrorsName,
+		metric.WithUnit(semconv.IoM7kniExporterCollectorErrorsUnit),
+		metric.WithDescription(semconv.IoM7kniExporterCollectorErrorsDescription),
 	); err != nil {
 		return err
 	}
@@ -441,14 +465,14 @@ func (m *Metrics) ForceFlush(ctx context.Context) error {
 	return m.provider.ForceFlush(ctx)
 }
 
-// SetLastPollSuccess updates poll.last_success.timestamp (including 0-event quiet polls).
-func (m *Metrics) SetLastPollSuccess(ts time.Time) {
+// SetLastSuccess records when collector last succeeded (including a
+// collection that found nothing new). No series exists before the first call.
+func (m *Metrics) SetLastSuccess(collector string, ts time.Time) {
 	if m == nil || ts.IsZero() {
 		return
 	}
 	m.mu.Lock()
-	m.hasPollSuccess = true
-	m.lastPollSuccess = float64(ts.UTC().UnixNano()) / float64(time.Second)
+	m.lastSuccess[collector] = float64(ts.UTC().UnixNano()) / float64(time.Second)
 	m.mu.Unlock()
 }
 
@@ -487,16 +511,61 @@ func (m *Metrics) SetRateLimitRemaining(endpoint string, remaining int) {
 	m.mu.Unlock()
 }
 
-// RecordPollCycle records the wall-clock duration of one poll cycle.
-func (m *Metrics) RecordPollCycle(ctx context.Context, d time.Duration, ok bool) {
+// RecordCollection records one collection's duration. A non-empty errType marks
+// it failed and counts one error. A collection cut short by shutdown is not recorded.
+func (m *Metrics) RecordCollection(ctx context.Context, collector string, d time.Duration, errType string) {
+	if m == nil || (errType != "" && errors.Is(ctx.Err(), context.Canceled)) {
+		return
+	}
+	attrs := []attribute.KeyValue{semconv.IoM7kniExporterCollectorNameKey.String(collector), m.region}
+	if errType != "" {
+		attrs = append(attrs, otelsemconv.ErrorTypeKey.String(errType))
+		m.RecordCollectorError(ctx, collector, errType)
+	}
+	m.collectorTime.Record(ctx, d.Seconds(), metric.WithAttributes(attrs...))
+}
+
+// RecordCollectorError counts an error a collector met, whether or not it
+// failed the whole collection.
+func (m *Metrics) RecordCollectorError(ctx context.Context, collector, errType string) {
 	if m == nil {
 		return
 	}
-	res := "ok"
-	if !ok {
-		res = "error"
+	m.collectorErrors.Add(ctx, 1, metric.WithAttributes(
+		semconv.IoM7kniExporterCollectorNameKey.String(collector),
+		otelsemconv.ErrorTypeKey.String(errType),
+		m.region,
+	))
+}
+
+// ErrorType classifies err for error.type where no HTTP status is known.
+func ErrorType(err error) string {
+	var netErr net.Error
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return ErrorTypeTimeout
+	default:
+		return ErrorTypeOther
 	}
-	m.pollDuration.Record(ctx, d.Seconds(), metric.WithAttributes(semconv.ResultKey.String(res)))
+}
+
+// ObserveRefresh wraps a periodic refresh so that each run reports the shared
+// collector metrics. It returns refresh unchanged when m is nil.
+func (m *Metrics) ObserveRefresh(collector string, refresh func(context.Context) error) func(context.Context) error {
+	if m == nil {
+		return refresh
+	}
+	return func(ctx context.Context) error {
+		start := time.Now()
+		err := refresh(ctx)
+		m.RecordCollection(ctx, collector, time.Since(start), ErrorType(err))
+		if err == nil {
+			m.SetLastSuccess(collector, time.Now())
+		}
+		return err
+	}
 }
 
 // RecordPollRequest increments poll.requests for an upstream API call.

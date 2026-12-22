@@ -22,28 +22,6 @@ groups:
     instrument: gauge
     unit: "s"
 
-  - id: metric.1password2otel.poll.last_success.timestamp
-    type: metric
-    metric_name: onepassword2otel.poll.last_success.timestamp
-    stability: development
-    brief: "Unix epoch timestamp of the last completed HTTP 200 poll cycle, including 0-event quiet polls."
-    instrument: gauge
-    unit: "s"
-    attributes:
-      - ref: region
-        requirement_level: required
-
-  - id: metric.1password2otel.poll.duration
-    type: metric
-    metric_name: onepassword2otel.poll.duration
-    stability: development
-    brief: "End-to-end wall-clock duration of each poll cycle."
-    instrument: histogram
-    unit: "s"
-    attributes:
-      - ref: result
-        requirement_level: required
-
   - id: metric.1password2otel.poll.requests
     type: metric
     metric_name: onepassword2otel.poll.requests

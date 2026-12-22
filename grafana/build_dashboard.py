@@ -19,6 +19,15 @@ FOLDER_UID = "1password2otel-dashboards"
 DASHBOARD_UID = "1password2otel"
 PLUGIN_VERSION = "12.1.0"
 
+# Every exporter reports the shared collector metrics, so queries join them to a
+# metric only this exporter has.
+OWN = "and on (job, instance) onepassword2otel_process_start_time_seconds"
+COLLECTOR = "io_m7kni_exporter_collector_name"
+LAST_SUCCESS = "io_m7kni_exporter_collector_last_success_timestamp_seconds"
+DURATION = "io_m7kni_exporter_collector_duration_seconds_bucket"
+ERRORS = "io_m7kni_exporter_collector_errors_total"
+POLL_SELECTOR = f'{{{COLLECTOR}="audit_events",region=~"$region"}}'
+
 
 def prom_query(expr: str, ref_id: str, legend: str = "", instant: bool = False) -> dict[str, Any]:
     return {
@@ -302,7 +311,7 @@ def build_dashboard() -> dict[str, Any]:
             1,
             "Poll freshness age",
             "Seconds since the last completed HTTP 200 poll cycle (updates on quiet 0-event polls).",
-            'time() - max without (service_version) (onepassword2otel_poll_last_success_timestamp_seconds{region=~"$region"})',
+            f"time() - max without (service_version) ({LAST_SUCCESS}{POLL_SELECTOR} {OWN})",
             "s",
             thresholds=[
                 {"color": "green", "value": None},
@@ -346,7 +355,7 @@ def build_dashboard() -> dict[str, Any]:
             4,
             "Exported records dropped",
             "Records permanently dropped due to OTLP PartialSuccess or HTTP 400/413 poison isolation in range.",
-            'sum(increase(onepassword2otel_export_dropped_total[$__range])) or on() (0 * count(onepassword2otel_poll_last_success_timestamp_seconds{region=~"$region"}))',
+            f"sum(increase(onepassword2otel_export_dropped_total[$__range])) or on() (0 * count({LAST_SUCCESS}{POLL_SELECTOR} {OWN}))",
             "short",
             thresholds=[
                 {"color": "green", "value": None},
@@ -461,21 +470,34 @@ def build_dashboard() -> dict[str, Any]:
         ),
         "panel-20": timeseries_panel(
             20,
-            "Poll cycle duration p50 / p95",
-            "End-to-end wall-clock poll cycle duration across upstream fetches, OTLP exports, and checkpoint commits.",
+            "Collection duration p50 / p95",
+            "Wall-clock time per collection. audit_events is one poll cycle: upstream fetches, OTLP exports and checkpoint commits.",
             [
                 prom_query(
-                    "histogram_quantile(0.50, sum by (le) (rate(onepassword2otel_poll_duration_seconds_bucket[$__rate_interval])))",
+                    f"histogram_quantile(0.50, sum by (le, {COLLECTOR}) (rate({DURATION}[$__rate_interval]) {OWN}))",
                     "A",
-                    "p50",
+                    f"{{{{{COLLECTOR}}}}} p50",
                 ),
                 prom_query(
-                    "histogram_quantile(0.95, sum by (le) (rate(onepassword2otel_poll_duration_seconds_bucket[$__rate_interval])))",
+                    f"histogram_quantile(0.95, sum by (le, {COLLECTOR}) (rate({DURATION}[$__rate_interval]) {OWN}))",
                     "B",
-                    "p95",
+                    f"{{{{{COLLECTOR}}}}} p95",
                 ),
             ],
             "s",
+        ),
+        "panel-26": timeseries_panel(
+            26,
+            "Collector errors",
+            "Errors by collector and error.type, including skipped malformed records.",
+            [
+                prom_query(
+                    f"sum by ({COLLECTOR}, error_type) (increase({ERRORS}[$__rate_interval]) {OWN})",
+                    "A",
+                    f"{{{{{COLLECTOR}}}}} {{{{error_type}}}}",
+                ),
+            ],
+            "short",
         ),
         # --- Tab 2: Credentials & Security ---
         "panel-11": stat_panel(
@@ -646,6 +668,7 @@ def build_dashboard() -> dict[str, Any]:
                                 grid_item("panel-10", 12, 8, 12, 8),
                                 grid_item("panel-19", 0, 16, 12, 8),
                                 grid_item("panel-20", 12, 16, 12, 8),
+                                grid_item("panel-26", 0, 24, 24, 8),
                             ],
                         ),
                     ],
@@ -749,7 +772,7 @@ def build_dashboard() -> dict[str, Any]:
                     "group": "prometheus",
                     "kind": "DataQuery",
                     "spec": {
-                        "query": "label_values(onepassword2otel_poll_last_success_timestamp_seconds, region)",
+                        "query": "label_values(onepassword2otel_stream_caught_up, region)",
                         "refId": "region",
                     },
                     "version": "v0",
