@@ -524,7 +524,7 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (Backfil
 			if err != nil {
 				var apiErr *onepassword.APIError
 				if pageToken != "" && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest && sliceDur > minSliceDuration {
-					sliceDur = max(sliceDur/2, minSliceDuration)
+					// Retry through the same duration reduction as a capped slice.
 					break
 				}
 				return summary, err
