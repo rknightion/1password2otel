@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/rknightion/1password2otel/compare/v0.2.0...v0.3.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* use the shared exporter names from the Weaver registry ([#86](https://github.com/rknightion/1password2otel/issues/86))
+
+### Features
+
+* use the shared exporter names from the Weaver registry ([#86](https://github.com/rknightion/1password2otel/issues/86)) ([5c6cd66](https://github.com/rknightion/1password2otel/commit/5c6cd667fff2178395e87b5d5d2caf341960bc8e))
+
 ## [0.2.0](https://github.com/rknightion/1password2otel/compare/v0.1.0...v0.2.0) (2026-12-21)
 
 
