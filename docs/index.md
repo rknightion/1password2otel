@@ -35,6 +35,7 @@ description: Standalone Go poller for the 1Password Business Events API v3 expor
 ## Further reading
 
 - [Configuration and CLI reference](configuration.md)
+- [Scheduled Personal vault export on macOS](macos-export.md)
 - [Observability, log metadata, dashboard, and alerts](observability.md)
 - [Generated OpenTelemetry metric schema](telemetry.md)
 - [1Password Events API v3 wire contract and evidence](sources.md)

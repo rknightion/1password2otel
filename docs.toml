@@ -24,6 +24,9 @@ Home = "index.md"
 Configuration = "configuration.md"
 
 [[site.nav]]
+"macOS export" = "macos-export.md"
+
+[[site.nav]]
 Observability = "observability.md"
 
 [[site.nav]]
