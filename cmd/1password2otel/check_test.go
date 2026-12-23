@@ -131,6 +131,78 @@ func TestRunCheckLiveModes(t *testing.T) {
 	}
 }
 
+func TestRunCheckSchemaInsertTimeOrder(t *testing.T) {
+	const (
+		whole    = `{"insert_time":"2026-01-02T00:00:00Z"}`
+		fraction = `{"insert_time":"2026-01-02T00:00:00.000000001Z"}`
+		tie      = `{"insert_time":"2026-01-02T01:00:00.000+01:00"}`
+		earlier  = `{"insert_time":"2026-01-02T02:00:00+03:00"}`
+		later    = `{"insert_time":"2026-01-02T02:00:00+01:00"}`
+	)
+	for _, tc := range []struct {
+		name   string
+		events []string
+		order  string
+	}{
+		{"fraction", []string{whole, fraction}, "ascending"},
+		{"offset", []string{whole, earlier}, "descending"},
+		{"tie", []string{whole, tie}, "equal"},
+		{"tie_in_sequence", []string{whole, tie, fraction}, "ascending"},
+		{"mixed", []string{fraction, whole, later}, "mixed"},
+		{"missing", []string{whole, `{}`, `{"insert_time":""}`, `{"insert_time":null}`, `{"insert_time":17}`}, "insufficient_events"},
+		{"malformed", []string{whole, `{"insert_time":"INSERT_TIME_CANARY"}`}, "ascending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /v1/oauth/token":
+					fmt.Fprint(w, `{"access_token":"synthetic-token","expires_in":900,"scope":"audit-events.view"}`)
+				case "GET /v3/accounts/-/audit-events":
+					fmt.Fprintf(w, `{"results":[%s]}`, strings.Join(tc.events, ","))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			for _, mode := range []string{"flags", "config"} {
+				t.Run(mode, func(t *testing.T) {
+					args := []string{"check", "--live", "--dump-redacted-schema"}
+					if mode == "config" {
+						args = append(args, "--config", liveCheckConfig(t, srv.URL))
+					} else {
+						args = append(args, "--base-url", srv.URL)
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+					defer cancel()
+					var stdout, stderr bytes.Buffer
+					if code := run(ctx, args, &stdout, &stderr, func(string) (string, bool) { return "synthetic-input", true }); code != 0 || stderr.Len() != 0 {
+						t.Fatalf("exit = %d, stderr = %s", code, &stderr)
+					}
+					var report struct {
+						Summary struct {
+							EventCount int    `json:"event_count"`
+							Order      string `json:"insert_time_order"`
+						} `json:"schema_summary"`
+					}
+					if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+						t.Fatal(err)
+					}
+					if got := report.Summary.Order; got != tc.order {
+						t.Errorf("insert_time_order = %q, want %q", got, tc.order)
+					}
+					if got := report.Summary.EventCount; got != len(tc.events) {
+						t.Errorf("event_count = %d, want %d", got, len(tc.events))
+					}
+					if out := stdout.String(); strings.Contains(out, "2026-01-02T") || strings.Contains(out, "INSERT_TIME_CANARY") {
+						t.Error("redacted report leaked an insert_time value")
+					}
+				})
+			}
+		})
+	}
+}
+
 func liveCheckConfig(t *testing.T, baseURL string) string {
 	t.Helper()
 	dir := t.TempDir()
