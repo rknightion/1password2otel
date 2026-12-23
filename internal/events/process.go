@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rknightion/1password2otel/internal/eventcategory"
 )
 
 const (
@@ -103,8 +105,12 @@ func (p *Processor) Process(raw json.RawMessage, observedAt time.Time) (Decision
 	insertTime, hasInsert := parseRFC3339(ev.InsertTime)
 	createTime, hasCreate := parseRFC3339(ev.CreateTime)
 
-	metricCat := NormalizeCategory(ev.Category)
-	eval := p.evaluateScope(ev)
+	cat, kind := eventcategory.Classify(ev.Category)
+	metricCat := cat
+	if kind == eventcategory.Unknown {
+		metricCat = "other"
+	}
+	eval := p.evaluateScope(ev, cat, kind)
 	if !eval.admitted {
 		return Decision{
 			EventID:     strings.TrimSpace(ev.ID),
@@ -116,7 +122,7 @@ func (p *Processor) Process(raw json.RawMessage, observedAt time.Time) (Decision
 		}, nil
 	}
 
-	rec := p.project(ev, eval, insertTime, hasInsert, createTime, hasCreate, observedAt.UTC())
+	rec := p.project(ev, eval, metricCat, insertTime, hasInsert, createTime, hasCreate, observedAt.UTC())
 	return Decision{
 		EventID:     rec.EventID,
 		InsertTime:  insertTime,
@@ -195,13 +201,13 @@ func (p *Processor) decode(raw json.RawMessage) (*FullEvent, error) {
 func (p *Processor) project(
 	ev *FullEvent,
 	eval scopeEval,
+	metricCat string,
 	insertTime time.Time,
 	hasInsert bool,
 	createTime time.Time,
 	hasCreate bool,
 	observedAt time.Time,
 ) *LogRecord {
-	metricCat := NormalizeCategory(ev.Category)
 	actionGroup := NormalizeActionGroup(ev.Action)
 	actorType := NormalizeActorType(ev.Actor.Type)
 	outcome := NormalizeOutcome(ev.Outcome.Result)

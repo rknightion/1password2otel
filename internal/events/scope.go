@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+
+	"github.com/rknightion/1password2otel/internal/eventcategory"
 )
 
 const (
@@ -22,55 +24,6 @@ const (
 	DropReasonUnclassified = "unclassified"
 )
 
-var knownCategories = map[string]struct{}{
-	"access-token":          {},
-	"account":               {},
-	"billing":               {},
-	"credential-broker":     {},
-	"custom-email-template": {},
-	"developer-watchtower":  {},
-	"device":                {},
-	"file":                  {},
-	"group":                 {},
-	"integration":           {},
-	"invitation":            {},
-	"item-share-settings":   {},
-	"machine-identity":      {},
-	"managed-account":       {},
-	"managed-credential":    {},
-	"mfa":                   {},
-	"msp-integration":       {},
-	"oauth-app":             {},
-	"oauth-grant":           {},
-	"oidc-issuer":           {},
-	"policy":                {},
-	"policy-template":       {},
-	"receiver":              {},
-	"recovery-key":          {},
-	"report":                {},
-	"service-account":       {},
-	"settings":              {},
-	"sign-in":               {},
-	"sso-settings":          {},
-	"user":                  {},
-	"vault":                 {},
-	"vault-item":            {},
-	"vault-item-template":   {},
-	"vault-item-usage":      {},
-}
-
-var vaultScopedCategories = map[string]struct{}{
-	"vault-item-usage": {},
-	"vault-item":       {},
-	"vault":            {},
-}
-
-var serviceAccountCategories = map[string]struct{}{
-	"service-account":   {},
-	"credential-broker": {},
-	"machine-identity":  {},
-}
-
 // HMACActorID computes a versioned 128-bit truncated keyed HMAC-SHA256 digest
 // ("h1:" + 32 lowercase hex chars) for stable cross-event actor correlation.
 func HMACActorID(key []byte, actorID string) string {
@@ -79,16 +32,6 @@ func HMACActorID(key []byte, actorID string) string {
 	_, _ = mac.Write([]byte(actorID))
 	sum := mac.Sum(nil)
 	return "h1:" + hex.EncodeToString(sum[:16])
-}
-
-// NormalizeCategory clamps raw upstream category strings to known Events API v3
-// categories or "other" so metric cardinality remains strictly bounded.
-func NormalizeCategory(raw string) string {
-	norm := strings.ToLower(strings.TrimSpace(raw))
-	if _, ok := knownCategories[norm]; ok {
-		return norm
-	}
-	return "other"
 }
 
 // NormalizeActorType maps upstream actor.type wire strings ("user",
@@ -207,8 +150,7 @@ type scopeEval struct {
 	actorInAllowlist bool
 }
 
-func (p *Processor) evaluateScope(ev *FullEvent) scopeEval {
-	cat := strings.ToLower(strings.TrimSpace(ev.Category))
+func (p *Processor) evaluateScope(ev *FullEvent, cat string, kind eventcategory.Kind) scopeEval {
 	action := strings.ToLower(strings.TrimSpace(ev.Action))
 	actorType := strings.ToLower(strings.TrimSpace(ev.Actor.Type))
 	actorID := strings.TrimSpace(ev.Actor.ID)
@@ -275,8 +217,8 @@ func (p *Processor) evaluateScope(ev *FullEvent) scopeEval {
 		return scopeEval{admitted: false, dropReason: DropReasonPersonalVault}
 	}
 
-	// Step 3: Vault-scoped categories.
-	if _, isVaultCat := vaultScopedCategories[cat]; isVaultCat {
+	switch kind {
+	case eventcategory.Vault: // Step 3: Vault-scoped categories.
 		for _, v := range allVaults {
 			if alias, ok := p.cfg.Vaults[v.ID]; ok {
 				return scopeEval{
@@ -305,10 +247,8 @@ func (p *Processor) evaluateScope(ev *FullEvent) scopeEval {
 			return scopeEval{admitted: false, dropReason: DropReasonOutOfScopeVault}
 		}
 		return scopeEval{admitted: false, dropReason: DropReasonUnclassified}
-	}
 
-	// Step 4: Service-account and workload identity categories.
-	if _, isSACat := serviceAccountCategories[cat]; isSACat {
+	case eventcategory.IdentityLifecycle: // Step 4: Service-account and workload identity categories.
 		if p.cfg.IncludeSALifecycle {
 			return scopeEval{
 				admitted:         true,
@@ -324,10 +264,8 @@ func (p *Processor) evaluateScope(ev *FullEvent) scopeEval {
 			}
 		}
 		return scopeEval{admitted: false, dropReason: DropReasonOutOfScopeActor}
-	}
 
-	// Step 5: Explicit control-plane categories.
-	if _, known := knownCategories[cat]; known {
+	case eventcategory.ControlPlane: // Step 5: Explicit control-plane categories.
 		if _, enabled := p.controlPlaneSet[cat]; enabled {
 			return scopeEval{
 				admitted:         true,
@@ -336,10 +274,10 @@ func (p *Processor) evaluateScope(ev *FullEvent) scopeEval {
 			}
 		}
 		return scopeEval{admitted: false, dropReason: DropReasonExcludedCategory}
-	}
 
-	// Step 6: Unknown or future category -> fail closed.
-	return scopeEval{admitted: false, dropReason: DropReasonUnclassified}
+	default: // Step 6: Unknown or future category -> fail closed.
+		return scopeEval{admitted: false, dropReason: DropReasonUnclassified}
+	}
 }
 
 func (p *Processor) targetsMatchServiceAccount(targets []Target) bool {

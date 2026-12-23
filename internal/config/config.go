@@ -11,12 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/rknightion/1password2otel/internal/eventcategory"
 	"github.com/rknightion/1password2otel/internal/onepassword"
 	"github.com/rknightion/1password2otel/internal/safefile"
 )
@@ -222,39 +222,6 @@ type Resolved struct {
 	MetricsEndpoint string
 	Headers         map[string]string
 	Secrets         Secrets
-}
-
-// KnownControlPlaneCategories enumerates valid Events API v3 control-plane
-// categories accepted by scope.control_plane_categories.
-var KnownControlPlaneCategories = []string{
-	"access-token",
-	"account",
-	"billing",
-	"custom-email-template",
-	"developer-watchtower",
-	"device",
-	"file",
-	"group",
-	"integration",
-	"invitation",
-	"item-share-settings",
-	"managed-account",
-	"managed-credential",
-	"mfa",
-	"msp-integration",
-	"oauth-app",
-	"oauth-grant",
-	"oidc-issuer",
-	"policy",
-	"policy-template",
-	"receiver",
-	"recovery-key",
-	"report",
-	"settings",
-	"sign-in",
-	"sso-settings",
-	"user",
-	"vault-item-template",
 }
 
 // LoadFile reads, parses, applies defaults/env precedence, validates, and
@@ -516,8 +483,8 @@ func validateScope(s *ScopeConfig) error {
 	}
 
 	for i, cat := range s.ControlPlaneCategories {
-		norm := strings.ToLower(strings.TrimSpace(cat))
-		if !slices.Contains(KnownControlPlaneCategories, norm) {
+		norm, kind := eventcategory.Classify(cat)
+		if kind != eventcategory.ControlPlane {
 			return fmt.Errorf("config: scope.control_plane_categories[%d]: unknown category %q", i, cat)
 		}
 		s.ControlPlaneCategories[i] = norm
