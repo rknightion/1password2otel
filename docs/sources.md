@@ -68,7 +68,7 @@ Confirmed via `1password2otel check --live --region eu --dump-redacted-schema` a
    - `"P"` - `"personal/employee"` (personal/Employee vault; hard-denied by `scope.mode: scoped`)
    - `"S"` - `"system"`
    - `"U"` - `"user-created"` (user-created shared vault)
-4. **Result sort order**: Pages return events in strictly ascending `insert_time` order (oldest first within each page).
+4. **Result sort order**: The probe reported `ascending` for the page it inspected. The [CLI reference](configuration.md#cli-reference) explains how the current probe classifies order; an ascending result can include equal timestamps.
 5. **Self-OAuth token events**: Each `POST /v1/oauth/token` call emits an audit event with `category: "access-token"`, `action: "api-access-token.api.create"`, `context.origin: "API Token Service"`, `actor.type: "oauth-app"`, `actor.id == <oauth_client_id>`, and target `{type: "api-access-token", api_access_token: {subject_type: "client", subject_id: <oauth_client_id>, token_hash: <64-char sha256 hex>}}`. Self-OAuth filtering matches deterministically on `actor.type == "oauth-app"`, `action == "api-access-token.api.create"`, and `actor.id == configured client_id`.
 6. **Additional observed target types**: `account` (`domain`, `id`, `name`, `state`, `state_description`, `type`, `type_description` - e.g. state `"A"`/`"active"`, `"R"`/`"registered"`; type `"B"`/`"business"`), `delegated-session`, `device`, `group`, `oauth-application`, `report`, `sign-in`, `user`.
 
