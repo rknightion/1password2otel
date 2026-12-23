@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +15,8 @@ import (
 	"github.com/rknightion/1password2otel/internal/events"
 	"github.com/rknightion/1password2otel/internal/onepassword"
 	"github.com/rknightion/1password2otel/internal/otlp"
+	collectorlogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 type stubEventsClient struct {
@@ -183,6 +188,81 @@ func TestPollerOTLPOutageBlocksWatermarkUntilRecovery(t *testing.T) {
 	}
 	if !st.ScanWatermark().Equal(now.Add(-2 * time.Minute)) {
 		t.Fatalf("scan_watermark after recovery = %s, want %s", st.ScanWatermark(), now.Add(-2*time.Minute))
+	}
+}
+
+func TestPollerPartialAckRestart(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	var page []json.RawMessage
+	for i, id := range []string{"A", "B", "C", "D", "E"} {
+		page = append(page, rawEventJSON(id, now.Add(-4*time.Minute+time.Duration(i)*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"))
+	}
+	client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+		return onepassword.ListAuditEventsResponse{Results: page, ServerTime: now}, nil
+	}}
+	partial, err := proto.Marshal(&collectorlogspb.ExportLogsServiceResponse{
+		PartialSuccess: &collectorlogspb.ExportLogsPartialSuccess{RejectedLogRecords: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		batchSize     int
+		beforeFailure []int // 200 carries a partial acknowledgement; 204 accepts the whole request.
+		want          []string
+	}{
+		{"chunks", 2, []int{200}, []string{"C", "D", "E"}},
+		{"split", 4, []int{413, 200}, []string{"C", "D", "E"}},
+		{"nested split", 4, []int{400, 200, 413, 204}, []string{"D", "E"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				i := int(requests.Add(1)) - 1
+				if i >= len(tc.beforeFailure) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				status := tc.beforeFailure[i]
+				w.WriteHeader(status)
+				if status == http.StatusOK {
+					_, _ = w.Write(partial)
+				}
+			}))
+			defer srv.Close()
+			exporter, err := otlp.NewLogExporter(otlp.LogExporterConfig{Endpoint: srv.URL, BatchSize: tc.batchSize, MaxRetries: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			poll := func(sink LogSink) error {
+				st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "CID_1"), 1000)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = st.Close() }()
+				p, err := New(Config{InitialLookback: 10 * time.Minute, Clock: func() time.Time { return now }}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, sink, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p.PollOnce(t.Context())
+			}
+			if err := poll(exporter); err == nil || int(requests.Load()) != len(tc.beforeFailure)+1 {
+				t.Fatalf("expected failure at 503, got %v after %d requests", err, requests.Load())
+			}
+			recovered := &stubLogSink{}
+			if err := poll(recovered); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, rec := range recovered.records {
+				got = append(got, rec.EventID)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("retried IDs after restart = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

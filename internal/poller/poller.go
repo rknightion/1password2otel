@@ -444,34 +444,18 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 
 	res, err := p.sink.ExportBatch(ctx, admitted)
 
-	// Credit metrics and dedup digests ONLY for records acknowledged (or permanently poison-dropped).
+	// Keep emission accounting separate from checkpoint membership.
 	for _, rec := range res.Accepted {
 		p.metrics.RecordEventEmitted(ctx, rec.Category, rec.ActionGroup, rec.ActorType, rec.Outcome)
 		if rec.IsAutomationUse {
 			p.metrics.RecordAutomationUsage(ctx, rec.VaultAlias, rec.PrincipalAlias, rec.ActionGroup)
 		}
 		p.metrics.RecordEventLags(ctx, rec.ObservedTime, rec.InsertTime, rec.CreateTime, rec.HasInsertTime, rec.HasCreateTime)
-		if rec.EventID != "" {
-			ts := rec.InsertTime
-			if ts.IsZero() {
-				ts = observed
-			}
-			p.store.Record(rec.EventID, ts)
-		}
 	}
-	for _, rec := range res.PoisonDropped {
-		if rec.EventID != "" {
-			ts := rec.InsertTime
-			if ts.IsZero() {
-				ts = observed
-			}
-			p.store.Record(rec.EventID, ts)
-		}
-	}
-	if res.PartialRejected > 0 {
-		// Record all admitted IDs in the partially rejected batch so accepted
-		// records are not duplicated on the next overlap scan.
-		for _, rec := range admitted {
+	// A partial acknowledgement is terminal for that request only. Record is
+	// idempotent for IDs also present in Accepted.
+	for _, batch := range [][]*events.LogRecord{res.Accepted, res.PoisonDropped, res.PartialBatches} {
+		for _, rec := range batch {
 			if rec.EventID != "" {
 				ts := rec.InsertTime
 				if ts.IsZero() {

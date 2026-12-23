@@ -55,6 +55,9 @@ type ExportResult struct {
 	Accepted        []*events.LogRecord
 	PoisonDropped   []*events.LogRecord
 	PartialRejected int64
+	// PartialBatches contains every record in partially acknowledged requests.
+	// OTLP gives only a count, so Accepted is for accounting, not exact identity.
+	PartialBatches []*events.LogRecord
 }
 
 // LogExporter sends audit LogRecords synchronously over OTLP/HTTP protobuf.
@@ -145,31 +148,23 @@ func (e *LogExporter) ExportBatch(ctx context.Context, records []*events.LogReco
 	var total ExportResult
 	for start := 0; start < len(records); start += e.batchSize {
 		end := min(start+e.batchSize, len(records))
-		chunkRes, err := e.sendChunk(ctx, records[start:end])
-		total.Accepted = append(total.Accepted, chunkRes.Accepted...)
-		total.PoisonDropped = append(total.PoisonDropped, chunkRes.PoisonDropped...)
-		total.PartialRejected += chunkRes.PartialRejected
-		if err != nil {
+		if err := e.sendChunk(ctx, records[start:end], &total); err != nil {
 			return total, err
 		}
 	}
 	return total, nil
 }
 
-func (e *LogExporter) sendChunk(ctx context.Context, chunk []*events.LogRecord) (ExportResult, error) {
-	if len(chunk) == 0 {
-		return ExportResult{}, nil
-	}
-
+func (e *LogExporter) sendChunk(ctx context.Context, chunk []*events.LogRecord, total *ExportResult) error {
 	payload, err := e.marshal(chunk)
 	if err != nil {
-		return ExportResult{}, fmt.Errorf("otlp: marshal logs protobuf: %w", err)
+		return fmt.Errorf("otlp: marshal logs protobuf: %w", err)
 	}
 
 	statusCode, respBody, retryAfter, reqErr := e.postWithRetries(ctx, payload)
 	if reqErr != nil {
 		e.metrics.RecordExportRequest(ctx, "logs", "error")
-		return ExportResult{}, reqErr
+		return reqErr
 	}
 
 	// HTTP 200 OK: inspect ExportLogsServiceResponse.PartialSuccess.
@@ -188,13 +183,14 @@ func (e *LogExporter) sendChunk(ctx context.Context, chunk []*events.LogRecord) 
 				"backend_error", truncateSanitised(ps.GetErrorMessage()),
 			)
 			acceptedCount := max(len(chunk)-int(rejected), 0)
-			return ExportResult{
-				Accepted:        chunk[:acceptedCount],
-				PartialRejected: rejected,
-			}, nil
+			total.Accepted = append(total.Accepted, chunk[:acceptedCount]...)
+			total.PartialBatches = append(total.PartialBatches, chunk...)
+			total.PartialRejected += rejected
+			return nil
 		}
 		e.metrics.RecordExportRequest(ctx, "logs", "ok")
-		return ExportResult{Accepted: chunk}, nil
+		total.Accepted = append(total.Accepted, chunk...)
+		return nil
 	}
 
 	// HTTP 400 or 413: binary-split batch to isolate poison record(s).
@@ -207,29 +203,23 @@ func (e *LogExporter) sendChunk(ctx context.Context, chunk []*events.LogRecord) 
 				"http_status", statusCode,
 				"backend_error", truncateSanitised(string(respBody)),
 			)
-			return ExportResult{PoisonDropped: chunk}, nil
+			total.PoisonDropped = append(total.PoisonDropped, chunk...)
+			return nil
 		}
 
 		mid := len(chunk) / 2
-		left, err := e.sendChunk(ctx, chunk[:mid])
-		if err != nil {
-			return left, err
+		if err := e.sendChunk(ctx, chunk[:mid], total); err != nil {
+			return err
 		}
-		right, err := e.sendChunk(ctx, chunk[mid:])
-		merged := ExportResult{
-			Accepted:        append(left.Accepted, right.Accepted...),
-			PoisonDropped:   append(left.PoisonDropped, right.PoisonDropped...),
-			PartialRejected: left.PartialRejected + right.PartialRejected,
-		}
-		return merged, err
+		return e.sendChunk(ctx, chunk[mid:], total)
 	}
 
 	// Non-recoverable 4xx (such as 401/403) or exhausted 429/5xx.
 	e.metrics.RecordExportRequest(ctx, "logs", "error")
 	if retryAfter > 0 {
-		return ExportResult{}, fmt.Errorf("otlp: logs export HTTP %d (retry_after=%s)", statusCode, retryAfter)
+		return fmt.Errorf("otlp: logs export HTTP %d (retry_after=%s)", statusCode, retryAfter)
 	}
-	return ExportResult{}, fmt.Errorf("otlp: logs export HTTP %d: %s", statusCode, truncateSanitised(string(respBody)))
+	return fmt.Errorf("otlp: logs export HTTP %d: %s", statusCode, truncateSanitised(string(respBody)))
 }
 
 func (e *LogExporter) postWithRetries(ctx context.Context, payload []byte) (int, []byte, time.Duration, error) {
