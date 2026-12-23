@@ -153,17 +153,6 @@ func (s *Store) load(expectedFingerprint string) error {
 	return nil
 }
 
-// State returns a snapshot of the current metadata (without exposing mutable map internals).
-func (s *Store) State() State {
-	return State{
-		SchemaVersion:       s.state.SchemaVersion,
-		ClientFingerprint:   s.state.ClientFingerprint,
-		Salt:                s.state.Salt,
-		ScanWatermark:       s.state.ScanWatermark,
-		LastEventInsertTime: s.state.LastEventInsertTime,
-	}
-}
-
 // ScanWatermark returns the current safe scan cursor.
 func (s *Store) ScanWatermark() time.Time {
 	return s.state.ScanWatermark
