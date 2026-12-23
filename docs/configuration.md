@@ -145,3 +145,5 @@ Reference manifests are maintained in the repository:
 - `1password2otel healthcheck --config <path>` (or `--listen <host:port>`) - probe loopback `/healthz` for container `HEALTHCHECK`.
 - `1password2otel backfill --config <path> --since <RFC3339> --before <RFC3339>` - replay a bounded historical window using an ephemeral in-memory dedup set without modifying `checkpoint.json`.
 - `1password2otel --version` - print build version, commit, and build date.
+
+During backfill, a rejected continuation token or a slice with more pages after `polling.max_pages_per_slice` causes the slice duration to halve and the slice to be retried, down to `1m`. If a continuation token is rejected at `1m`, backfill returns the API error. If the page cap is reached with more pages at `1m`, backfill returns a page-cap error.
