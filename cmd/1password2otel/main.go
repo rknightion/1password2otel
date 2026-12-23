@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -215,7 +214,6 @@ func runCheck(
 		return 0
 	}
 
-	// Standalone flag-only probe mode (preserved from Phase 0).
 	baseURL, err := resolveBaseURL(*regionStr, *baseURLOverride)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -263,73 +261,35 @@ func runCheck(
 		return 0
 	}
 
-	httpClient := &http.Client{Timeout: *timeout}
-	tm, err := onepassword.NewTokenManager(onepassword.TokenManagerConfig{
-		BaseURL:      baseURL,
-		ClientID:     clientID,
-		ClientSecret: clientSecret,
-		UserAgent:    "1password2otel/" + version,
-		HTTPClient:   httpClient,
+	probe, stage, err := app.ProbeEvents(ctx, app.ProbeOptions{
+		BaseURL:       baseURL,
+		AccountID:     acct,
+		ClientID:      clientID,
+		ClientSecret:  clientSecret,
+		UserAgent:     "1password2otel/" + version,
+		OAuthTimeout:  *timeout,
+		EventsTimeout: *timeout,
+		Lookback:      lb,
+		MaxPageSize:   pageSz,
+		DumpSchema:    *dumpSchema,
 	})
 	if err != nil {
+		switch stage {
+		case app.ProbeOAuth:
+			err = fmt.Errorf("oauth token exchange failed: %w", err)
+		case app.ProbePage:
+			err = fmt.Errorf("audit events probe failed: %w", err)
+		case app.ProbeSchema:
+			err = fmt.Errorf("summarize schema: %w", err)
+		}
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-		return 1
-	}
-
-	_, info, err := tm.Token(ctx)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: oauth token exchange failed: %v\n", err)
-		return 1
-	}
-	if !info.HasScope(onepassword.RequiredScope) {
-		_, _ = fmt.Fprintf(stderr, "error: token missing required scope %q (got %q)\n", onepassword.RequiredScope, info.Scope)
-		return 1
-	}
-
-	client, err := onepassword.NewClient(onepassword.ClientConfig{
-		BaseURL:    baseURL,
-		AccountID:  acct,
-		UserAgent:  "1password2otel/" + version,
-		HTTPClient: httpClient,
-		Tokens:     tm,
-	})
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-		return 1
-	}
-
-	startTime := time.Now().UTC().Add(-lb)
-	resp, err := client.ListAuditEvents(ctx, onepassword.ListAuditEventsRequest{
-		MaxPageSize: pageSz,
-		StartTime:   &startTime,
-	})
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: audit events probe failed: %v\n", err)
 		return 1
 	}
 
 	if *dumpSchema {
-		summary, err := onepassword.SummarizeRedactedSchema(resp.Results)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "error: summarize schema: %v\n", err)
-			return 1
-		}
-		out := struct {
-			BaseURL       string                            `json:"base_url"`
-			Scope         string                            `json:"scope"`
-			HasNextPage   bool                              `json:"has_next_page"`
-			RateLimit     onepassword.RateLimit             `json:"rate_limit"`
-			SchemaSummary onepassword.RedactedSchemaSummary `json:"schema_summary"`
-		}{
-			BaseURL:       baseURL,
-			Scope:         info.Scope,
-			HasNextPage:   resp.NextPageToken != "",
-			RateLimit:     resp.RateLimit,
-			SchemaSummary: summary,
-		}
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(out); err != nil {
+		if err := enc.Encode(probe); err != nil {
 			_, _ = fmt.Fprintf(stderr, "error: encode schema output: %v\n", err)
 			return 1
 		}
@@ -339,12 +299,12 @@ func runCheck(
 	_, _ = fmt.Fprintf(
 		stdout,
 		"live check ok: base_url=%s scope=%q events=%d has_next_page=%t ratelimit_remaining=%d/%d\n",
-		baseURL,
-		info.Scope,
-		len(resp.Results),
-		resp.NextPageToken != "",
-		resp.RateLimit.Remaining,
-		resp.RateLimit.Limit,
+		probe.BaseURL,
+		probe.Scope,
+		probe.EventCount,
+		probe.HasNextPage,
+		probe.RateLimit.Remaining,
+		probe.RateLimit.Limit,
 	)
 	return 0
 }

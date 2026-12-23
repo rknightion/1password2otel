@@ -222,57 +222,29 @@ func CheckConfig(
 		lookback = resolved.Config.Polling.InitialLookback.Std()
 	}
 
-	tm, err := onepassword.NewTokenManager(onepassword.TokenManagerConfig{
-		BaseURL:      resolved.BaseURL,
-		ClientID:     resolved.Secrets.OAuthClientID,
-		ClientSecret: resolved.Secrets.OAuthClientSecret,
-		UserAgent:    userAgent(build.Version),
-		HTTPClient:   &http.Client{Timeout: 15 * time.Second},
+	probe, stage, err := ProbeEvents(ctx, ProbeOptions{
+		BaseURL:       resolved.BaseURL,
+		AccountID:     resolved.Config.OnePassword.AccountID,
+		ClientID:      resolved.Secrets.OAuthClientID,
+		ClientSecret:  resolved.Secrets.OAuthClientSecret,
+		UserAgent:     userAgent(build.Version),
+		OAuthTimeout:  15 * time.Second,
+		EventsTimeout: resolved.Config.Polling.RequestTimeout.Std(),
+		Lookback:      lookback,
+		MaxPageSize:   maxPageSize,
+		DumpSchema:    dumpRedactedSchema,
 	})
 	if err != nil {
-		return CheckReport{}, err
-	}
-
-	_, info, err := tm.Token(ctx)
-	if err != nil {
-		return CheckReport{}, err
-	}
-	if !info.HasScope(onepassword.RequiredScope) {
-		return CheckReport{}, fmt.Errorf("oauth token missing required scope %q (got %q)", onepassword.RequiredScope, info.Scope)
-	}
-
-	client, err := onepassword.NewClient(onepassword.ClientConfig{
-		BaseURL:    resolved.BaseURL,
-		AccountID:  resolved.Config.OnePassword.AccountID,
-		UserAgent:  userAgent(build.Version),
-		HTTPClient: &http.Client{Timeout: resolved.Config.Polling.RequestTimeout.Std()},
-		Tokens:     tm,
-	})
-	if err != nil {
-		return CheckReport{}, err
-	}
-
-	start := time.Now().UTC().Add(-lookback)
-	resp, err := client.ListAuditEvents(ctx, onepassword.ListAuditEventsRequest{
-		MaxPageSize: maxPageSize,
-		StartTime:   &start,
-	})
-	if err != nil {
-		return CheckReport{}, err
-	}
-
-	rep.LiveChecked = true
-	rep.OAuthScope = info.Scope
-	rep.HasNextPage = resp.NextPageToken != ""
-	rl := resp.RateLimit
-	rep.RateLimit = &rl
-	if dumpRedactedSchema {
-		summary, sErr := onepassword.SummarizeRedactedSchema(resp.Results)
-		if sErr != nil {
-			return CheckReport{}, sErr
+		if stage == ProbeScope {
+			err = fmt.Errorf("oauth %w", err)
 		}
-		rep.SchemaSummary = &summary
+		return CheckReport{}, err
 	}
+	rep.LiveChecked = true
+	rep.OAuthScope = probe.Scope
+	rep.HasNextPage = probe.HasNextPage
+	rep.RateLimit = &probe.RateLimit
+	rep.SchemaSummary = probe.SchemaSummary
 	if resolved.Config.Enrichment.Mode == "sdk" {
 		sdkClient, sErr := onepassword.NewSDKMetadataClient(ctx, resolved.Secrets.ServiceAccountToken, build.Version)
 		if sErr != nil {
@@ -286,6 +258,87 @@ func CheckConfig(
 		rep.EnrichmentItems += len(snap.Items)
 	}
 	return rep, nil
+}
+
+// ProbeOptions carries the caller's resolved settings for a one-page check.
+type ProbeOptions struct {
+	BaseURL, AccountID, ClientID, ClientSecret, UserAgent string
+	OAuthTimeout, EventsTimeout, Lookback                 time.Duration
+	MaxPageSize                                           int
+	DumpSchema                                            bool
+}
+
+// ProbeReport contains only the redacted observations from a live probe.
+type ProbeReport struct {
+	BaseURL       string                             `json:"base_url"`
+	Scope         string                             `json:"scope"`
+	HasNextPage   bool                               `json:"has_next_page"`
+	RateLimit     onepassword.RateLimit              `json:"rate_limit"`
+	SchemaSummary *onepassword.RedactedSchemaSummary `json:"schema_summary,omitempty"`
+	EventCount    int                                `json:"-"`
+}
+
+// ProbeStage lets callers add their own diagnostic context on failure.
+type ProbeStage int
+
+const (
+	probeNoStage ProbeStage = iota
+	ProbeOAuth
+	ProbeScope
+	ProbePage
+	ProbeSchema
+)
+
+// ProbeEvents exchanges a token, checks its scope and inspects one Events API page.
+// The stage is only meaningful on error.
+func ProbeEvents(ctx context.Context, opts ProbeOptions) (ProbeReport, ProbeStage, error) {
+	tm, err := onepassword.NewTokenManager(onepassword.TokenManagerConfig{
+		BaseURL:      opts.BaseURL,
+		ClientID:     opts.ClientID,
+		ClientSecret: opts.ClientSecret,
+		UserAgent:    opts.UserAgent,
+		HTTPClient:   &http.Client{Timeout: opts.OAuthTimeout},
+	})
+	if err != nil {
+		return ProbeReport{}, probeNoStage, err
+	}
+	_, info, err := tm.Token(ctx)
+	if err != nil {
+		return ProbeReport{}, ProbeOAuth, err
+	}
+	if !info.HasScope(onepassword.RequiredScope) {
+		return ProbeReport{}, ProbeScope, fmt.Errorf("token missing required scope %q (got %q)", onepassword.RequiredScope, info.Scope)
+	}
+	client, err := onepassword.NewClient(onepassword.ClientConfig{
+		BaseURL:    opts.BaseURL,
+		AccountID:  opts.AccountID,
+		UserAgent:  opts.UserAgent,
+		HTTPClient: &http.Client{Timeout: opts.EventsTimeout},
+		Tokens:     tm,
+	})
+	if err != nil {
+		return ProbeReport{}, probeNoStage, err
+	}
+	start := time.Now().UTC().Add(-opts.Lookback)
+	resp, err := client.ListAuditEvents(ctx, onepassword.ListAuditEventsRequest{MaxPageSize: opts.MaxPageSize, StartTime: &start})
+	if err != nil {
+		return ProbeReport{}, ProbePage, err
+	}
+	report := ProbeReport{
+		BaseURL:     opts.BaseURL,
+		Scope:       info.Scope,
+		HasNextPage: resp.NextPageToken != "",
+		RateLimit:   resp.RateLimit,
+		EventCount:  len(resp.Results),
+	}
+	if opts.DumpSchema {
+		summary, err := onepassword.SummarizeRedactedSchema(resp.Results)
+		if err != nil {
+			return ProbeReport{}, ProbeSchema, err
+		}
+		report.SchemaSummary = &summary
+	}
+	return report, probeNoStage, nil
 }
 
 // Healthcheck probes the configured loopback admin.listen/healthz endpoint.
