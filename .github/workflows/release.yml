@@ -71,7 +71,7 @@ jobs:
       id-token: write
       packages: write
       attestations: write
-    uses: rknightion/.github/.github/workflows/binaries.yml@00c7da1ee27cfff6f8b8bf63bb4cec91a99414b1 # v1.63.0
+    uses: rknightion/.github/.github/workflows/binaries.yml@6b87c19a6b37d32be7853f694fba290b0bd8a58c # v1.64.0
     with:
       release-tag: ${{ needs.metadata.outputs.release_tag }}
       qualify-release-tag: true
@@ -89,7 +89,7 @@ jobs:
       id-token: write
       attestations: write
       security-events: write
-    uses: rknightion/.github/.github/workflows/container-publish.yml@00c7da1ee27cfff6f8b8bf63bb4cec91a99414b1 # v1.63.0
+    uses: rknightion/.github/.github/workflows/container-publish.yml@6b87c19a6b37d32be7853f694fba290b0bd8a58c # v1.64.0
     with:
       release-tag: ${{ needs.metadata.outputs.release_tag }}
       checkout-ref: ${{ needs.metadata.outputs.commit }}
