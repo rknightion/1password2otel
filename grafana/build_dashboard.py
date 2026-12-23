@@ -96,6 +96,40 @@ def loki_metric_query(expr: str, ref_id: str = "A", legend: str = "") -> dict[st
     }
 
 
+def _panel(
+    panel_id: int,
+    title: str,
+    description: str,
+    *,
+    group: str,
+    queries: list[dict[str, Any]],
+    defaults: dict[str, Any],
+    options: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "kind": "Panel",
+        "spec": {
+            "data": {
+                "kind": "QueryGroup",
+                "spec": {"queries": queries, "queryOptions": {}, "transformations": []},
+            },
+            "description": description,
+            "id": panel_id,
+            "links": [],
+            "title": title,
+            "vizConfig": {
+                "group": group,
+                "kind": "VizConfig",
+                "spec": {
+                    "fieldConfig": {"defaults": defaults, "overrides": []},
+                    "options": options,
+                },
+                "version": PLUGIN_VERSION,
+            },
+        },
+    }
+
+
 def stat_panel(
     panel_id: int,
     title: str,
@@ -113,42 +147,25 @@ def stat_panel(
         defaults["thresholds"] = {"mode": "absolute", "steps": thresholds}
     if mappings:
         defaults["mappings"] = mappings
-    return {
-        "kind": "Panel",
-        "spec": {
-            "data": {
-                "kind": "QueryGroup",
-                "spec": {
-                    "queries": [prom_query(expr, "A", instant=True)],
-                    "queryOptions": {},
-                    "transformations": [],
-                },
+    return _panel(
+        panel_id,
+        title,
+        description,
+        group="stat",
+        queries=[prom_query(expr, "A", instant=True)],
+        defaults=defaults,
+        options={
+            "colorMode": "background",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "reduceOptions": {
+                "calcs": ["lastNotNull"],
+                "fields": "",
+                "values": False,
             },
-            "description": description,
-            "id": panel_id,
-            "links": [],
-            "title": title,
-            "vizConfig": {
-                "group": "stat",
-                "kind": "VizConfig",
-                "spec": {
-                    "fieldConfig": {"defaults": defaults, "overrides": []},
-                    "options": {
-                        "colorMode": "background",
-                        "graphMode": "area",
-                        "justifyMode": "auto",
-                        "reduceOptions": {
-                            "calcs": ["lastNotNull"],
-                            "fields": "",
-                            "values": False,
-                        },
-                        "textMode": "auto",
-                    },
-                },
-                "version": PLUGIN_VERSION,
-            },
+            "textMode": "auto",
         },
-    }
+    )
 
 
 def timeseries_panel(
@@ -158,55 +175,35 @@ def timeseries_panel(
     queries: list[dict[str, Any]],
     unit: str,
 ) -> dict[str, Any]:
-    return {
-        "kind": "Panel",
-        "spec": {
-            "data": {
-                "kind": "QueryGroup",
-                "spec": {
-                    "queries": queries,
-                    "queryOptions": {},
-                    "transformations": [],
-                },
+    return _panel(
+        panel_id,
+        title,
+        description,
+        group="timeseries",
+        queries=queries,
+        defaults={
+            "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "gradientMode": "none",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": True,
             },
-            "description": description,
-            "id": panel_id,
-            "links": [],
-            "title": title,
-            "vizConfig": {
-                "group": "timeseries",
-                "kind": "VizConfig",
-                "spec": {
-                    "fieldConfig": {
-                        "defaults": {
-                            "custom": {
-                                "drawStyle": "line",
-                                "fillOpacity": 15,
-                                "gradientMode": "none",
-                                "lineInterpolation": "linear",
-                                "lineWidth": 2,
-                                "showPoints": "never",
-                                "spanNulls": True,
-                            },
-                            "noValue": "No data in the selected time range.",
-                            "unit": unit,
-                        },
-                        "overrides": [],
-                    },
-                    "options": {
-                        "legend": {
-                            "calcs": ["lastNotNull", "max"],
-                            "displayMode": "table",
-                            "placement": "bottom",
-                            "showLegend": True,
-                        },
-                        "tooltip": {"mode": "multi", "sort": "desc"},
-                    },
-                },
-                "version": PLUGIN_VERSION,
-            },
+            "noValue": "No data in the selected time range.",
+            "unit": unit,
         },
-    }
+        options={
+            "legend": {
+                "calcs": ["lastNotNull", "max"],
+                "displayMode": "table",
+                "placement": "bottom",
+                "showLegend": True,
+            },
+            "tooltip": {"mode": "multi", "sort": "desc"},
+        },
+    )
 
 
 def logs_panel(
@@ -215,45 +212,23 @@ def logs_panel(
     description: str,
     expr: str,
 ) -> dict[str, Any]:
-    return {
-        "kind": "Panel",
-        "spec": {
-            "data": {
-                "kind": "QueryGroup",
-                "spec": {
-                    "queries": [loki_query(expr)],
-                    "queryOptions": {},
-                    "transformations": [],
-                },
-            },
-            "description": description,
-            "id": panel_id,
-            "links": [],
-            "title": title,
-            "vizConfig": {
-                "group": "logs",
-                "kind": "VizConfig",
-                "spec": {
-                    "fieldConfig": {
-                        "defaults": {
-                            "noValue": "No matching 1Password audit events in the selected time range."
-                        },
-                        "overrides": [],
-                    },
-                    "options": {
-                        "enableLogDetails": True,
-                        "prettifyLogMessage": False,
-                        "showCommonLabels": False,
-                        "showLabels": False,
-                        "showTime": True,
-                        "sortOrder": "Descending",
-                        "wrapLogMessage": True,
-                    },
-                },
-                "version": PLUGIN_VERSION,
-            },
+    return _panel(
+        panel_id,
+        title,
+        description,
+        group="logs",
+        queries=[loki_query(expr)],
+        defaults={"noValue": "No matching 1Password audit events in the selected time range."},
+        options={
+            "enableLogDetails": True,
+            "prettifyLogMessage": False,
+            "showCommonLabels": False,
+            "showLabels": False,
+            "showTime": True,
+            "sortOrder": "Descending",
+            "wrapLogMessage": True,
         },
-    }
+    )
 
 
 def grid_item(name: str, x: int, y: int, w: int, h: int) -> dict[str, Any]:
