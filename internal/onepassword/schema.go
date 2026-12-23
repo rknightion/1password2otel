@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // RedactedSchemaSummary captures structural JSON key paths, observed value
@@ -208,11 +209,21 @@ func classifyOrder(timestamps []string) string {
 	}
 	asc := true
 	desc := true
+	prev, prevErr := time.Parse(time.RFC3339Nano, timestamps[0])
 	for i := 1; i < len(timestamps); i++ {
-		if timestamps[i] < timestamps[i-1] {
+		curr, err := time.Parse(time.RFC3339Nano, timestamps[i])
+		var order int
+		if prevErr == nil && err == nil {
+			order = curr.Compare(prev)
+		} else {
+			// Preserve lexical ordering for pairs with a malformed timestamp.
+			order = strings.Compare(timestamps[i], timestamps[i-1])
+		}
+		prev, prevErr = curr, err
+		if order < 0 {
 			asc = false
 		}
-		if timestamps[i] > timestamps[i-1] {
+		if order > 0 {
 			desc = false
 		}
 	}
