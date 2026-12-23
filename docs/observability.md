@@ -21,6 +21,12 @@ Every audit event is exported as an OTLP `LogRecord` with `event_name="onepasswo
 | Full SIEM and control-plane detail | `onepassword.actor.{name,email}`, `onepassword.account.{id,name}`, `onepassword.client.version`, `onepassword.os.version`, `onepassword.device.{id,model,name}`, `onepassword.location.{ip_address,city,region_code,latitude,longitude}`, `onepassword.session.{id,login_time}`, `onepassword.user_agent`, `onepassword.target.{name,email,device_model}`, `onepassword.delegated_session.{id,root_session_id,new_device_id}`, `onepassword.diff.{old,new}` | `privacy.strip_pii: false` (default) |
 | Optional catalog enrichment | `onepassword.vault.name`, `onepassword.item.title`, `onepassword.item.category`, `onepassword.item.tags` | `enrichment.mode: catalog_file` or `sdk` on in-scope vaults. Personal and Employee events require [explicit opt-in](configuration.md#personal-and-employee-items) and omit the catalog vault name (only known `onepassword.item.category` values when `privacy.strip_pii: true`) |
 
+## Export recovery
+
+If OTLP export fails, the poller leaves the scan watermark in place and retries unfinished records on a later poll. It saves deduplication entries for event IDs in completed requests, including partially acknowledged requests and permanently rejected records, so those records are not retried on the overlap scan. Records in requests that did not complete remain eligible for retry.
+
+An OTLP partial success reports the number rejected, but not their identities. The poller logs a warning, counts the rejected records as dropped and does not retry any record in that request. HTTP `400` and `413` responses cause the poller to split a batch until it isolates and drops a rejected record. To recover dropped events, correct the backend problem and use [backfill](configuration.md#cli-reference); backfill can also send events the backend already accepted.
+
 ## Dashboard overview
 
 The generated dashboard (`1Password Events API v3 (1password2otel)`) uses Prometheus and Loki variables (`region`, `actor_type`, `vault_alias`, `principal_alias`) across three tabs:
@@ -36,7 +42,7 @@ Alert rules live in [alerts/rules/1password2otel.yaml](https://github.com/rknigh
 | Alert | Severity | Group | Fires when |
 | --- | --- | --- | --- |
 | `OnePassword2OTelPollerSilent` | `critical` | `1password2otel-pipeline` | `onepassword2otel_build_info` is absent for `15m` |
-| `OnePassword2OTelPollStale` | `critical` | `1password2otel-pipeline` | Time since last HTTP 200 poll (or process start time on cold start) exceeds `600s` for `10m` |
+| `OnePassword2OTelPollStale` | `critical` | `1password2otel-pipeline` | Time since the last successful poll (or that instance's process start time before its first success) exceeds `600s` for `10m`, matched by `job` and `instance` |
 | `OnePassword2OTelAuthFailure` | `critical` | `1password2otel-pipeline` | Unrecovered OAuth `invalid_client` or HTTP `401`/`403` responses occur for `5m` (excludes routine `expired_token_retry`) |
 | `OnePassword2OTelExportDropped` | `warning` | `1password2otel-pipeline` | OTLP `PartialSuccess` or HTTP `400`/`413` poison-record drops occur for `5m` while polls are fresh |
 | `OnePassword2OTelIngestionLagHigh` | `warning` | `1password2otel-pipeline` | `stream_caught_up == 0` or `event_ingest_lag_seconds` p95 exceeds `300s` for `15m` |
