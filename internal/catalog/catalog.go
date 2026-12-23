@@ -42,12 +42,10 @@ type Snapshot struct {
 	Items  map[string]ItemMeta
 }
 
-// Stats summarizes the current in-memory catalog state.
+// Stats contains the current in-memory catalog entry counts.
 type Stats struct {
-	VaultCount  int
-	ItemCount   int
-	LastRefresh time.Time
-	LastError   string
+	VaultCount int
+	ItemCount  int
 }
 
 // Store provides concurrent read access and atomic updates for vault and item
@@ -57,8 +55,6 @@ type Store struct {
 	retainDeleted bool
 	vaults        map[string]VaultMeta
 	items         map[string]ItemMeta
-	lastRefresh   time.Time
-	lastErr       string
 }
 
 // NewStore creates an empty metadata Store. When retainDeleted is true,
@@ -129,7 +125,7 @@ func (l Layered) LookupVault(vaultID string) (VaultMeta, bool) {
 
 // Apply atomically updates the store with snap, preserving prior entries when
 // retainDeleted is enabled.
-func (s *Store) Apply(snap Snapshot, refreshedAt time.Time) {
+func (s *Store) Apply(snap Snapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -156,30 +152,15 @@ func (s *Store) Apply(snap Snapshot, refreshedAt time.Time) {
 			}
 		}
 	}
-	s.lastRefresh = refreshedAt.UTC()
-	s.lastErr = ""
 }
 
-// RecordError records the latest refresh failure while preserving existing
-// cached entries (stale-while-revalidate).
-func (s *Store) RecordError(err error) {
-	if err == nil {
-		return
-	}
-	s.mu.Lock()
-	s.lastErr = err.Error()
-	s.mu.Unlock()
-}
-
-// Stats returns a snapshot of store entry counts and refresh status.
+// Stats returns a snapshot of store entry counts.
 func (s *Store) Stats() Stats {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return Stats{
-		VaultCount:  len(s.vaults),
-		ItemCount:   len(s.items),
-		LastRefresh: s.lastRefresh,
-		LastError:   s.lastErr,
+		VaultCount: len(s.vaults),
+		ItemCount:  len(s.items),
 	}
 }
 
@@ -331,7 +312,6 @@ func NewFileRefresher(path string, store *Store) *FileRefresher {
 func (r *FileRefresher) Refresh(_ context.Context) error {
 	info, err := os.Stat(r.path)
 	if err != nil {
-		r.store.RecordError(err)
 		return fmt.Errorf("catalog: stat %s: %w", r.path, err)
 	}
 	r.mu.Lock()
@@ -343,16 +323,14 @@ func (r *FileRefresher) Refresh(_ context.Context) error {
 
 	raw, err := safefile.ReadRegular(r.path, MaxCatalogBytes)
 	if err != nil {
-		r.store.RecordError(err)
 		return fmt.Errorf("catalog: read %s: %w", r.path, err)
 	}
 	snap, err := ParseJSON(raw)
 	if err != nil {
-		r.store.RecordError(err)
 		return err
 	}
 
-	r.store.Apply(snap, time.Now().UTC())
+	r.store.Apply(snap)
 	r.mu.Lock()
 	r.haveStat = true
 	r.lastModTime = info.ModTime()
@@ -384,7 +362,6 @@ func NewSDKRefresher(fetcher SDKFetcher, vaultFilter []string, store *Store) *SD
 func (r *SDKRefresher) Refresh(ctx context.Context) error {
 	sdkSnap, err := r.fetcher.FetchMetadata(ctx, r.vaultFilter)
 	if err != nil {
-		r.store.RecordError(err)
 		return err
 	}
 	snap := Snapshot{
@@ -402,7 +379,7 @@ func (r *SDKRefresher) Refresh(ctx context.Context) error {
 			Tags:     it.Tags,
 		}
 	}
-	r.store.Apply(snap, time.Now().UTC())
+	r.store.Apply(snap)
 	return nil
 }
 
