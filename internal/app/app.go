@@ -350,7 +350,7 @@ func Healthcheck(ctx context.Context, cfgPath string) error {
 	return health.Probe(ctx, resolved.Config.Admin.Listen)
 }
 
-// Backfill replays a bounded historical [since, before] window using an
+// Backfill replays a bounded historical [since, before) window using an
 // ephemeral in-memory dedup set without touching checkpoint.json.
 func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, before time.Time, logger *slog.Logger) (poller.BackfillSummary, error) {
 	if logger == nil {
