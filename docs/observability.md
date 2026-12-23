@@ -1,5 +1,7 @@
 ---
 description: OTLP log structured metadata, Grafana Schema V2 dashboard, Prometheus alert rules, quiet-account diagnostics, and LogQL queries for 1password2otel.
+kind: reference
+reader: operator
 ---
 
 # Observability

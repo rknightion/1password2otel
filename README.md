@@ -72,6 +72,7 @@ Full documentation is published at [m7kni.io/1password2otel](https://m7kni.io/1p
 | --- | --- |
 | [docs/configuration.md](docs/configuration.md) | YAML schema, secret references, scope/privacy modes, metadata enrichment, and CLI reference |
 | [docs/config.example.yaml](docs/config.example.yaml) | Complete synthetic configuration template |
+| [docs/macos-export.md](docs/macos-export.md) | Scheduled Personal vault catalogue export from a Mac |
 | [docs/observability.md](docs/observability.md) | OTLP log structured metadata, Grafana Schema V2 dashboard, Prometheus alert rules, and LogQL queries |
 | [docs/telemetry.md](docs/telemetry.md) | Weaver-generated OpenTelemetry metrics catalogue |
 | [docs/sources.md](docs/sources.md) | Pinned OpenAPI specifications and verified Events API v3 wire contract |
