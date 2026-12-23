@@ -313,11 +313,10 @@ type LogRecord struct {
 
 // Decision records whether a raw upstream event was admitted or excluded.
 type Decision struct {
-	EventID     string
-	InsertTime  time.Time
-	RawCategory string
-	MetricCat   string
-	Admitted    bool
-	DropReason  string
-	Record      *LogRecord
+	EventID    string
+	InsertTime time.Time
+	MetricCat  string
+	Admitted   bool
+	DropReason string
+	Record     *LogRecord
 }

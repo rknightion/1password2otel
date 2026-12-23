@@ -16,10 +16,8 @@ import (
 
 // Server serves GET /healthz on a loopback address.
 type Server struct {
-	addr    string
-	version string
-	srv     *http.Server
-	ln      net.Listener
+	addr string
+	srv  *http.Server
 }
 
 // Start binds and serves GET /healthz on addr (e.g. "127.0.0.1:8080").
@@ -52,10 +50,8 @@ func Start(addr, version string) (*Server, error) {
 	}
 
 	s := &Server{
-		addr:    ln.Addr().String(),
-		version: v,
-		srv:     hs,
-		ln:      ln,
+		addr: ln.Addr().String(),
+		srv:  hs,
 	}
 	go func() {
 		if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

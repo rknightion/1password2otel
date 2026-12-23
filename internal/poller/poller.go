@@ -12,7 +12,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/rknightion/1password2otel/internal/checkpoint"
@@ -622,20 +621,4 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
-}
-
-// IsAuthError reports whether err represents a terminal upstream credential error.
-func IsAuthError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var oauthErr *onepassword.OAuthError
-	if errors.As(err, &oauthErr) {
-		return oauthErr.StatusCode == http.StatusUnauthorized || strings.EqualFold(oauthErr.Code, "invalid_client")
-	}
-	var apiErr *onepassword.APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.StatusCode == http.StatusUnauthorized || (apiErr.StatusCode == http.StatusForbidden && !apiErr.EmptyBody)
-	}
-	return false
 }

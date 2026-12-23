@@ -113,23 +113,21 @@ func (p *Processor) Process(raw json.RawMessage, observedAt time.Time) (Decision
 	eval := p.evaluateScope(ev, cat, kind)
 	if !eval.admitted {
 		return Decision{
-			EventID:     strings.TrimSpace(ev.ID),
-			InsertTime:  insertTime,
-			RawCategory: ev.Category,
-			MetricCat:   metricCat,
-			Admitted:    false,
-			DropReason:  eval.dropReason,
+			EventID:    strings.TrimSpace(ev.ID),
+			InsertTime: insertTime,
+			MetricCat:  metricCat,
+			Admitted:   false,
+			DropReason: eval.dropReason,
 		}, nil
 	}
 
 	rec := p.project(ev, eval, metricCat, insertTime, hasInsert, createTime, hasCreate, observedAt.UTC())
 	return Decision{
-		EventID:     rec.EventID,
-		InsertTime:  insertTime,
-		RawCategory: ev.Category,
-		MetricCat:   metricCat,
-		Admitted:    true,
-		Record:      rec,
+		EventID:    rec.EventID,
+		InsertTime: insertTime,
+		MetricCat:  metricCat,
+		Admitted:   true,
+		Record:     rec,
 	}, nil
 }
 
