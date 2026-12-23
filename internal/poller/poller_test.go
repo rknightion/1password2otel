@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -349,5 +351,79 @@ func TestPollerAdaptiveSliceHalvingOnPageToken400AndBackfill(t *testing.T) {
 	}
 	if !st.ScanWatermark().Equal(wmBefore) {
 		t.Fatalf("Backfill mutated checkpoint watermark: %s -> %s", wmBefore, st.ScanWatermark())
+	}
+}
+
+func TestBackfillSliceRetry(t *testing.T) {
+	since := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+	before := since.Add(2 * time.Minute)
+	refused := &onepassword.APIError{StatusCode: http.StatusBadRequest, Code: "invalid_argument"}
+	forbidden := &onepassword.APIError{StatusCode: http.StatusForbidden, Code: "permission_denied"}
+	const next = "next"
+	type step struct {
+		query string
+		more  bool
+		err   error
+	}
+	wide := step{query: "0s..2m0s", more: true}
+	narrow := step{query: "0s..1m0s", more: true}
+	rejectedPage := step{query: next, err: refused}
+	morePages := step{query: next, more: true}
+	for _, tc := range []struct {
+		name       string
+		steps      []step
+		wantSlices int
+		wantErr    error
+		wantCap    bool
+	}{
+		{"recovers at one minute", []step{wide, rejectedPage, {query: narrow.query}, {query: "1m0s..2m0s"}}, 2, nil, false},
+		{"refusal at minimum", []step{wide, rejectedPage, narrow, rejectedPage}, 0, refused, false},
+		{"page cap at minimum", []step{wide, morePages, narrow, morePages}, 0, nil, true},
+		{"non-retryable continuation", []step{wide, {query: next, err: forbidden}}, 0, forbidden, false},
+		{"bad request without continuation", []step{{query: wide.query, err: refused}}, 0, refused, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			client := &stubEventsClient{fn: func(_ context.Context, req onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+				query := req.PageToken
+				if query == "" && req.StartTime != nil && req.EndTime != nil {
+					start := req.StartTime.Sub(since).Round(time.Second)
+					end := req.EndTime.Sub(since).Round(time.Second)
+					query = fmt.Sprintf("%s..%s", start, end)
+				}
+				if calls >= len(tc.steps) {
+					t.Fatalf("unexpected extra request %q", query)
+				}
+				want := tc.steps[calls]
+				calls++
+				if query != want.query {
+					t.Fatalf("request %d = %q, want %q", calls, query, want.query)
+				}
+				var resp onepassword.ListAuditEventsResponse
+				if want.more {
+					resp.NextPageToken = next
+				}
+				return resp, want.err
+			}}
+			p, err := New(Config{CatchupSliceDuration: 2 * time.Minute, MaxPagesPerSlice: 2}, client,
+				events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), nil, &stubLogSink{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			summary, err := p.Backfill(t.Context(), since, before)
+			if calls < len(tc.steps) {
+				t.Fatalf("Backfill stopped before request %q: %v", tc.steps[calls].query, err)
+			}
+			if tc.wantCap {
+				if err == nil || !strings.Contains(err.Error(), "exceeded max_pages_per_slice even at minimum 1m0s") {
+					t.Errorf("Backfill error = %v, want page cap at one minute", err)
+				}
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Errorf("Backfill error = %v, want %v", err, tc.wantErr)
+			}
+			if summary.Slices != tc.wantSlices {
+				t.Errorf("Backfill completed %d slices, want %d", summary.Slices, tc.wantSlices)
+			}
+		})
 	}
 }
