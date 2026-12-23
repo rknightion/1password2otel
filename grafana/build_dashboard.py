@@ -19,6 +19,9 @@ FOLDER_UID = "1password2otel-dashboards"
 DASHBOARD_UID = "1password2otel"
 PLUGIN_VERSION = "12.1.0"
 
+GridPosition = tuple[int, int, int, int]  # x, y, width, height
+PlacedPanel = tuple[GridPosition, dict[str, Any]]
+
 # Every exporter reports the shared collector metrics, so queries join them to a
 # metric only this exporter has.
 OWN = "and on (job, instance) onepassword2otel_process_start_time_seconds"
@@ -98,6 +101,7 @@ def loki_metric_query(expr: str, ref_id: str = "A", legend: str = "") -> dict[st
 
 def _panel(
     panel_id: int,
+    position: GridPosition,
     title: str,
     description: str,
     *,
@@ -105,8 +109,8 @@ def _panel(
     queries: list[dict[str, Any]],
     defaults: dict[str, Any],
     options: dict[str, Any],
-) -> dict[str, Any]:
-    return {
+) -> PlacedPanel:
+    return position, {
         "kind": "Panel",
         "spec": {
             "data": {
@@ -132,13 +136,14 @@ def _panel(
 
 def stat_panel(
     panel_id: int,
+    position: GridPosition,
     title: str,
     description: str,
     expr: str,
     unit: str,
     thresholds: list[dict[str, Any]] | None = None,
     mappings: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
+) -> PlacedPanel:
     defaults: dict[str, Any] = {
         "noValue": "No data in the selected time range.",
         "unit": unit,
@@ -149,6 +154,7 @@ def stat_panel(
         defaults["mappings"] = mappings
     return _panel(
         panel_id,
+        position,
         title,
         description,
         group="stat",
@@ -170,13 +176,15 @@ def stat_panel(
 
 def timeseries_panel(
     panel_id: int,
+    position: GridPosition,
     title: str,
     description: str,
     queries: list[dict[str, Any]],
     unit: str,
-) -> dict[str, Any]:
+) -> PlacedPanel:
     return _panel(
         panel_id,
+        position,
         title,
         description,
         group="timeseries",
@@ -208,12 +216,14 @@ def timeseries_panel(
 
 def logs_panel(
     panel_id: int,
+    position: GridPosition,
     title: str,
     description: str,
     expr: str,
-) -> dict[str, Any]:
+) -> PlacedPanel:
     return _panel(
         panel_id,
+        position,
         title,
         description,
         group="logs",
@@ -244,11 +254,16 @@ def grid_item(name: str, x: int, y: int, w: int, h: int) -> dict[str, Any]:
     }
 
 
-def make_row(title: str, items: list[dict[str, Any]], collapse: bool = False) -> dict[str, Any]:
+def place_row(elements: dict[str, Any], title: str, *panels: PlacedPanel) -> dict[str, Any]:
+    items = []
+    for position, panel in panels:
+        name = f"panel-{panel['spec']['id']}"
+        elements[name] = panel
+        items.append(grid_item(name, *position))
     return {
         "kind": "RowsLayoutRow",
         "spec": {
-            "collapse": collapse,
+            "collapse": False,
             "layout": {"kind": "GridLayout", "spec": {"items": items}},
             "title": title,
         },
@@ -280,10 +295,13 @@ def build_dashboard() -> dict[str, Any]:
     item_fmt = "{{if .onepassword_item_title}}{{.onepassword_item_title}} ({{.onepassword_item_id}}){{else}}{{.onepassword_item_id}}{{end}}"
     target_fmt = "{{if .onepassword_target_name}}{{.onepassword_target_name}}{{else}}{{.onepassword_target_id}}{{end}}"
 
-    elements: dict[str, Any] = {
-        # --- Tab 1: Pipeline Health & Completeness ---
-        "panel-1": stat_panel(
+    elements: dict[str, Any] = {}
+    liveness = place_row(
+        elements,
+        "Liveness and completeness",
+        stat_panel(
             1,
+            (0, 0, 4, 4),
             "Poll freshness age",
             "Seconds since the last completed HTTP 200 poll cycle (updates on quiet 0-event polls).",
             f"time() - max without (service_version) ({LAST_SUCCESS}{POLL_SELECTOR} {OWN})",
@@ -294,8 +312,9 @@ def build_dashboard() -> dict[str, Any]:
                 {"color": "red", "value": 600},
             ],
         ),
-        "panel-2": stat_panel(
+        stat_panel(
             2,
+            (4, 0, 4, 4),
             "Feed caught up",
             "1 when the latest poll completed cleanly with next_page_token empty and all batches acknowledged.",
             'min without (service_version) (onepassword2otel_stream_caught_up{region=~"$region"})',
@@ -314,8 +333,9 @@ def build_dashboard() -> dict[str, Any]:
                 }
             ],
         ),
-        "panel-3": stat_panel(
+        stat_panel(
             3,
+            (8, 0, 4, 4),
             "Rate-limit remaining",
             "Last observed RateLimit-Remaining header from the 1Password Events API v3 (600 req/min limit).",
             'min without (service_version) (onepassword2otel_ratelimit_remaining{endpoint="audit_events"})',
@@ -326,8 +346,9 @@ def build_dashboard() -> dict[str, Any]:
                 {"color": "green", "value": 300},
             ],
         ),
-        "panel-4": stat_panel(
+        stat_panel(
             4,
+            (12, 0, 4, 4),
             "Exported records dropped",
             "Records permanently dropped due to OTLP PartialSuccess or HTTP 400/413 poison isolation in range.",
             f"sum(increase(onepassword2otel_export_dropped_total[$__range])) or on() (0 * count({LAST_SUCCESS}{POLL_SELECTOR} {OWN}))",
@@ -337,24 +358,31 @@ def build_dashboard() -> dict[str, Any]:
                 {"color": "red", "value": 1},
             ],
         ),
-        "panel-5": stat_panel(
+        stat_panel(
             5,
+            (16, 0, 4, 4),
             "Activity recency age",
             "Seconds since last_event_insert_time. High values on a quiet account are normal when poll freshness is healthy.",
             'time() - max without (service_version) (onepassword2otel_checkpoint_timestamp_seconds{region=~"$region"})',
             "s",
             thresholds=[{"color": "blue", "value": None}],
         ),
-        "panel-6": stat_panel(
+        stat_panel(
             6,
+            (20, 0, 4, 4),
             "Events emitted in range",
             "Total 1Password audit events acknowledged by the OTLP logs backend over the selected range.",
             "sum(increase(onepassword2otel_events_emitted_total[$__range]))",
             "short",
             thresholds=[{"color": "blue", "value": None}],
         ),
-        "panel-7": timeseries_panel(
+    )
+    pipeline = place_row(
+        elements,
+        "Lag, upstream API, and OTLP pipeline",
+        timeseries_panel(
             7,
+            (0, 0, 12, 8),
             "Ingestion lag p95 vs client sync lag p95",
             "Poller ingestion lag (observed - insert_time) compared against upstream client sync delay (insert_time - create_time).",
             [
@@ -371,8 +399,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "s",
         ),
-        "panel-8": timeseries_panel(
+        timeseries_panel(
             8,
+            (12, 0, 12, 8),
             "Upstream 1Password API requests",
             "Upstream HTTP request rate by logical endpoint and status class (expired_token_retry is isolated from 401/403).",
             [
@@ -384,8 +413,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "reqps",
         ),
-        "panel-9": timeseries_panel(
+        timeseries_panel(
             9,
+            (0, 8, 12, 8),
             "OTLP export outcomes",
             "Synchronous OTLP/HTTP log and periodic metric export request rate by signal and result.",
             [
@@ -397,8 +427,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "reqps",
         ),
-        "panel-10": timeseries_panel(
+        timeseries_panel(
             10,
+            (12, 8, 12, 8),
             "Fetched vs emitted vs excluded events",
             "Transparency across raw deduplicated upstream volume, acknowledged emissions, and scope/noise exclusions.",
             [
@@ -420,8 +451,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        "panel-19": timeseries_panel(
+        timeseries_panel(
             19,
+            (0, 16, 12, 8),
             "OAuth token refreshes, pagination resets, and retention gaps",
             "Routine 15-minute OAuth token exchanges alongside mid-slice pagination resets and 120-day retention gaps.",
             [
@@ -443,8 +475,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        "panel-20": timeseries_panel(
+        timeseries_panel(
             20,
+            (12, 16, 12, 8),
             "Collection duration p50 / p95",
             "Wall-clock time per collection. audit_events is one poll cycle: upstream fetches, OTLP exports and checkpoint commits.",
             [
@@ -461,8 +494,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "s",
         ),
-        "panel-26": timeseries_panel(
+        timeseries_panel(
             26,
+            (0, 24, 24, 8),
             "Collector errors",
             "Errors by collector and error.type, including skipped malformed records.",
             [
@@ -474,9 +508,13 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        # --- Tab 2: Credentials & Security ---
-        "panel-11": stat_panel(
+    )
+    service_accounts = place_row(
+        elements,
+        "Service-account usage proxy",
+        stat_panel(
             11,
+            (0, 0, 8, 4),
             "Service-account reads (1h proxy)",
             "Lower-bound hourly read count vs 10,000 reads/hour per Service Account token.",
             'sum(increase(onepassword2otel_automation_usage_total{vault_alias=~"$vault_alias",principal_alias=~"$principal_alias",action_group="item_read"}[1h]))',
@@ -487,8 +525,9 @@ def build_dashboard() -> dict[str, Any]:
                 {"color": "red", "value": 9000},
             ],
         ),
-        "panel-12": stat_panel(
+        stat_panel(
             12,
+            (8, 0, 8, 4),
             "Service-account writes (1h proxy)",
             "Lower-bound hourly write count vs 1,000 writes/hour per Service Account token.",
             'sum(increase(onepassword2otel_automation_usage_total{vault_alias=~"$vault_alias",principal_alias=~"$principal_alias",action_group="item_write"}[1h]))',
@@ -499,8 +538,9 @@ def build_dashboard() -> dict[str, Any]:
                 {"color": "red", "value": 900},
             ],
         ),
-        "panel-13": stat_panel(
+        stat_panel(
             13,
+            (16, 0, 8, 4),
             "Automation operations (24h proxy)",
             "Lower-bound 24-hour automation read+write total vs 50,000 req/24h account Service Account ceiling.",
             'sum(increase(onepassword2otel_automation_usage_total{vault_alias=~"$vault_alias",principal_alias=~"$principal_alias"}[24h]))',
@@ -511,8 +551,9 @@ def build_dashboard() -> dict[str, Any]:
                 {"color": "red", "value": 45000},
             ],
         ),
-        "panel-14": timeseries_panel(
+        timeseries_panel(
             14,
+            (0, 4, 12, 8),
             "Automation item usage by principal and action",
             "Item read and write activity grouped by configured principal_alias, vault_alias, and action_group.",
             [
@@ -524,8 +565,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        "panel-15": timeseries_panel(
+        timeseries_panel(
             15,
+            (12, 4, 12, 8),
             "Emitted audit events by category and outcome",
             "Breakdown of all admitted 1Password audit events by Events API v3 category and outcome.",
             [
@@ -537,27 +579,38 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        "panel-16": logs_panel(
+    )
+    audit_logs = place_row(
+        elements,
+        "Audit log explorer",
+        logs_panel(
             16,
+            (0, 0, 24, 10),
             "Recent credential accesses (vault-item-usage)",
             "Formatted vault item fetches, reveals, copies, fills, and edits with optional item title/category enrichment and host context. Expand any row for full structured metadata.",
             f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category="vault-item-usage" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) vault={vault_fmt} item={item_fmt}{{{{if .onepassword_item_category}}}} [{{{{.onepassword_item_category}}}}]{{{{end}}}}{{{{if .onepassword_item_version}}}} v{{{{.onepassword_item_version}}}}{{{{end}}}}{{{{if .onepassword_device_name}}}} host={{{{.onepassword_device_name}}}}{{{{end}}}} client={{{{.onepassword_client_name}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
-        "panel-17": logs_panel(
+        logs_panel(
             17,
+            (0, 10, 12, 10),
             "Vault permissions, service accounts, OAuth, and policy changes",
             "Control-plane mutations affecting vault ACLs, Service Accounts, OAuth apps, and security policies with target identity and diff type.",
             f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category=~"^(vault|vault-item|service-account|oauth-app|policy|group|user)$" | onepassword_action=~".*\\\\.(create|delete|update|grant|revoke|export|purge|rename)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}) target={target_fmt} ({{{{.onepassword_target_type}}}}){{{{if .onepassword_diff_type}}}} diff={{{{.onepassword_diff_type}}}}{{{{end}}}} vault={vault_fmt}{{{{if .onepassword_device_name}}}} host={{{{.onepassword_device_name}}}}{{{{end}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
-        "panel-18": logs_panel(
+        logs_panel(
             18,
+            (12, 10, 12, 10),
             "Failed or timed-out actions and sign-ins",
             "All 1Password audit events with failure or timeout outcomes.",
             f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_outcome_result=~"^(failure|timeout)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} reason={{{{.onepassword_outcome_reason}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}){{{{if .onepassword_item_id}}}} item={item_fmt}{{{{else if .onepassword_target_id}}}} target={target_fmt}{{{{end}}}}{{{{if .onepassword_device_name}}}} host={{{{.onepassword_device_name}}}}{{{{end}}}} ip={{{{.onepassword_location_ip_address}}}} city={{{{.onepassword_location_city}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
-        # --- Tab 3: SIEM & Activity Breakdown ---
-        "panel-21": timeseries_panel(
+    )
+    activity = place_row(
+        elements,
+        "Actors, clients, locations, and vault operations",
+        timeseries_panel(
             21,
+            (0, 0, 12, 8),
             "Top 10 actors by audit volume",
             "Most active human users and Service Accounts across all 1Password audit events.",
             [
@@ -569,8 +622,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        "panel-22": timeseries_panel(
+        timeseries_panel(
             22,
+            (12, 0, 12, 8),
             "Top 10 clients and operating systems",
             "Breakdown of 1Password client apps and operating systems generating audit events.",
             [
@@ -582,8 +636,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        "panel-23": timeseries_panel(
+        timeseries_panel(
             23,
+            (0, 8, 12, 8),
             "Top 10 source locations and IPs",
             "Source cities and IP addresses observed on 1Password audit activity.",
             [
@@ -595,8 +650,9 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        "panel-24": timeseries_panel(
+        timeseries_panel(
             24,
+            (12, 8, 12, 8),
             "Top 10 vault item operations",
             "Most frequent vault-item-usage actions broken down by vault alias and vault type (bounded cardinality).",
             [
@@ -608,89 +664,26 @@ def build_dashboard() -> dict[str, Any]:
             ],
             "short",
         ),
-        "panel-25": logs_panel(
+    )
+    sign_ins = place_row(
+        elements,
+        "Sign-ins and sessions",
+        logs_panel(
             25,
+            (0, 0, 24, 10),
             "Sign-in and delegated session activity",
             "Sign-in evaluations and delegated session creations with host, client, OS, location, and outcome.",
             f'{{service_name="1password2otel"}} | event_name="onepassword.audit.event" | onepassword_category=~"^(sign-in|user)$" | onepassword_action=~"^(sign-in\\\\..*|user\\\\.delegated-session\\\\..*)$" | onepassword_actor_type=~"^($actor_type)$" | line_format "{{{{.onepassword_action}}}} outcome={{{{.onepassword_outcome_result}}}} stage={{{{.onepassword_sign_in_stage}}}} actor={actor_fmt} ({{{{.onepassword_actor_type}}}}){{{{if .onepassword_device_name}}}} host={{{{.onepassword_device_name}}}}{{{{end}}}} client={{{{.onepassword_client_name}}}} os={{{{.onepassword_os_name}}}} city={{{{.onepassword_location_city}}}} ip={{{{.onepassword_location_ip_address}}}}" | drop severity_number, severity_text, scope_name, scope_version, observed_timestamp',
         ),
-    }
+    )
 
     layout = {
         "kind": "TabsLayout",
         "spec": {
             "tabs": [
-                make_tab(
-                    "Pipeline Health",
-                    [
-                        make_row(
-                            "Liveness and completeness",
-                            [
-                                grid_item("panel-1", 0, 0, 4, 4),
-                                grid_item("panel-2", 4, 0, 4, 4),
-                                grid_item("panel-3", 8, 0, 4, 4),
-                                grid_item("panel-4", 12, 0, 4, 4),
-                                grid_item("panel-5", 16, 0, 4, 4),
-                                grid_item("panel-6", 20, 0, 4, 4),
-                            ],
-                        ),
-                        make_row(
-                            "Lag, upstream API, and OTLP pipeline",
-                            [
-                                grid_item("panel-7", 0, 0, 12, 8),
-                                grid_item("panel-8", 12, 0, 12, 8),
-                                grid_item("panel-9", 0, 8, 12, 8),
-                                grid_item("panel-10", 12, 8, 12, 8),
-                                grid_item("panel-19", 0, 16, 12, 8),
-                                grid_item("panel-20", 12, 16, 12, 8),
-                                grid_item("panel-26", 0, 24, 24, 8),
-                            ],
-                        ),
-                    ],
-                ),
-                make_tab(
-                    "Credentials & Security",
-                    [
-                        make_row(
-                            "Service-account usage proxy",
-                            [
-                                grid_item("panel-11", 0, 0, 8, 4),
-                                grid_item("panel-12", 8, 0, 8, 4),
-                                grid_item("panel-13", 16, 0, 8, 4),
-                                grid_item("panel-14", 0, 4, 12, 8),
-                                grid_item("panel-15", 12, 4, 12, 8),
-                            ],
-                        ),
-                        make_row(
-                            "Audit log explorer",
-                            [
-                                grid_item("panel-16", 0, 0, 24, 10),
-                                grid_item("panel-17", 0, 10, 12, 10),
-                                grid_item("panel-18", 12, 10, 12, 10),
-                            ],
-                        ),
-                    ],
-                ),
-                make_tab(
-                    "SIEM & Activity",
-                    [
-                        make_row(
-                            "Actors, clients, locations, and vault operations",
-                            [
-                                grid_item("panel-21", 0, 0, 12, 8),
-                                grid_item("panel-22", 12, 0, 12, 8),
-                                grid_item("panel-23", 0, 8, 12, 8),
-                                grid_item("panel-24", 12, 8, 12, 8),
-                            ],
-                        ),
-                        make_row(
-                            "Sign-ins and sessions",
-                            [
-                                grid_item("panel-25", 0, 0, 24, 10),
-                            ],
-                        ),
-                    ],
-                ),
+                make_tab("Pipeline Health", [liveness, pipeline]),
+                make_tab("Credentials & Security", [service_accounts, audit_logs]),
+                make_tab("SIEM & Activity", [activity, sign_ins]),
             ]
         },
     }
