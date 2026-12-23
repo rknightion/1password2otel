@@ -481,7 +481,7 @@ type BackfillSummary struct {
 	Dropped  int
 }
 
-// Backfill replays a bounded historical [since, before] window using an ephemeral
+// Backfill replays a bounded historical [since, before) window using an ephemeral
 // in-memory deduplication set without reading or modifying checkpoint.json.
 func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (BackfillSummary, error) {
 	if !since.Before(before) {
@@ -506,8 +506,8 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (Backfil
 			end = limit
 		}
 
+		// The API excludes both bounds. Shift only the start to query [cursor, end).
 		startExcl := cursor.Add(-time.Nanosecond)
-		endExcl := end.Add(time.Nanosecond)
 		var pageToken string
 		completed := false
 
@@ -517,7 +517,7 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (Backfil
 				req.PageToken = pageToken
 			} else {
 				req.StartTime = &startExcl
-				req.EndTime = &endExcl
+				req.EndTime = &end
 			}
 
 			resp, err := p.client.ListAuditEvents(ctx, req)
