@@ -23,7 +23,7 @@ Every audit event is exported as an OTLP `LogRecord` with `event_name="onepasswo
 
 The generated dashboard (`1Password Events API v3 (1password2otel)`) uses Prometheus and Loki variables (`region`, `actor_type`, `vault_alias`, `principal_alias`) across three tabs:
 
-- **Pipeline Health**: Poller liveness, poll freshness, stream catch-up state, ingestion and client sync lag, upstream HTTP request and OAuth token refresh rates, rate-limit headroom, and OTLP export drops.
+- **Pipeline Health**: Poller liveness, poll freshness, collection duration and errors by collector, stream catch-up state, ingestion and client sync lag, upstream HTTP request and OAuth token refresh rates, rate-limit headroom, and OTLP export drops.
 - **Credentials & Security**: Automation vault and service-account item read/write proxies, excluded events by reason, and Loki audit log explorers for credential accesses (displaying enriched item titles, categories, versions, and device names), vault/SA/OAuth/policy changes (displaying target names/IDs and diff types), and failures/timeouts.
 - **SIEM & Activity**: Actor, client, geolocation, and vault operation breakdowns alongside a sign-in and session log explorer.
 
@@ -46,14 +46,16 @@ Alert rules live in [alerts/rules/1password2otel.yaml](https://github.com/rknigh
 Three metrics use the names every exporter shares, with the attribute `io.m7kni.exporter.collector.name`:
 
 - `io.m7kni.exporter.collector.last_success.timestamp` is absent until the collector's first success.
-- `io.m7kni.exporter.collector.duration` records every collection, with `error.type` when it failed.
+- `io.m7kni.exporter.collector.duration` records completed collections, with `error.type` when they fail. Collections cut short by shutdown are not recorded as failures.
 - `io.m7kni.exporter.collector.errors` counts failed collections and skipped malformed records.
 
 The collectors are `audit_events` (the poll cycle), `metadata_sdk` and `metadata_catalog_file` (the enrichment refreshes, when configured). All three metrics also carry `region`. Other exporters report the same names, so queries join on `job` and `instance` to `onepassword2otel_process_start_time_seconds`.
 
+For audit collection failures, `error.type` is the upstream HTTP status code when available, `timeout` for a timeout, or `_OTHER` for another error. A skipped malformed audit record has `error.type="decode"`; it does not fail the collection. Metadata refresh errors use `timeout` or `_OTHER`.
+
 ### Upgrading from 0.2.0
 
-The old names stop at once. The checkpoint file is unchanged, so no events are lost or repeated.
+Update custom dashboards and alerts to use the new names and labels below, and replace the supplied dashboard and alert rules with the current versions. The old metric names stop being emitted, so queries using them stop receiving new data. Select `io_m7kni_exporter_collector_name="audit_events"` in Prometheus queries that should cover only the poll cycle. Successful duration records have no `error_type` label; failed records have one instead of `result="error"`. The checkpoint format is unchanged, so an existing checkpoint can be reused.
 
 | Old OTLP name | New OTLP name | Old Prometheus name | New Prometheus name |
 | --- | --- | --- | --- |
