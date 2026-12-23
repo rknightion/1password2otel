@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.3.1](https://github.com/rknightion/1password2otel/compare/v0.3.0...v0.3.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **alerts:** match the stale poll fallback by instance ([#98](https://github.com/rknightion/1password2otel/issues/98)) ([ffb31e3](https://github.com/rknightion/1password2otel/commit/ffb31e3f4af03996ef4fe58e7775888a63f50176))
+* **backfill:** exclude the upper time bound ([#109](https://github.com/rknightion/1password2otel/issues/109)) ([bd05a5b](https://github.com/rknightion/1password2otel/commit/bd05a5bd5edfa0d2f63eb8fae4e07af4e566ef5a))
+* **check:** compare schema timestamps by instant ([#116](https://github.com/rknightion/1password2otel/issues/116)) ([6d391cf](https://github.com/rknightion/1password2otel/commit/6d391cf25195a0cc132c977644b98747e172941e))
+* **poller:** checkpoint partial acknowledgements per request ([#101](https://github.com/rknightion/1password2otel/issues/101)) ([f5c71fd](https://github.com/rknightion/1password2otel/commit/f5c71fd2ca34fe5bcf7cbbc45a6aa917ad29ad8b))
+* **poller:** try the minimum slice after a refused continuation ([#103](https://github.com/rknightion/1password2otel/issues/103)) ([6f97f0a](https://github.com/rknightion/1password2otel/commit/6f97f0a5d2f32d79fa97505c518e1b4eaa4a7147))
+
+
+### Refactoring
+
+* **catalog:** remove unused refresh bookkeeping ([#118](https://github.com/rknightion/1password2otel/issues/118)) ([9cf81de](https://github.com/rknightion/1password2otel/commit/9cf81de57ab526f7b763540d5e9a9ee63e037615))
+* **check:** share the live Events API probe ([#105](https://github.com/rknightion/1password2otel/issues/105)) ([d4d30f5](https://github.com/rknightion/1password2otel/commit/d4d30f5d1ae4d28674f0d7a902825ca70ac4a085))
+* **config:** share OTLP endpoint precedence ([#113](https://github.com/rknightion/1password2otel/issues/113)) ([356a545](https://github.com/rknightion/1password2otel/commit/356a545f862fd7b2fda87a09ab2b85d16633f706))
+* **events:** classify audit categories in one place ([#111](https://github.com/rknightion/1password2otel/issues/111)) ([faaaf59](https://github.com/rknightion/1password2otel/commit/faaaf5985083372cb4fac943240e1fd82e1e8864))
+* **grafana:** declare panels with their placements ([#119](https://github.com/rknightion/1password2otel/issues/119)) ([5af192d](https://github.com/rknightion/1password2otel/commit/5af192dbdddf96f88d7f642896f5a78244d47b68))
+* **grafana:** share the panel envelope ([#97](https://github.com/rknightion/1password2otel/issues/97)) ([43b8100](https://github.com/rknightion/1password2otel/commit/43b81001ce98c4847df296132141f40c84275a52))
+* remove unused internal state and methods ([#112](https://github.com/rknightion/1password2otel/issues/112)) ([7f2f2b1](https://github.com/rknightion/1password2otel/commit/7f2f2b1ad406909f2ae6fe87d4cf2be749adca31))
+
 ## [0.3.0](https://github.com/rknightion/1password2otel/compare/v0.2.0...v0.3.0) (2026-12-23)
 
 
