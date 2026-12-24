@@ -142,7 +142,7 @@ Reference manifests are maintained in the repository:
   - `--timeout` is the HTTP request timeout. It defaults to `30s` and must be positive.
   - With `--config`, `check` ignores both flags. Use `onepassword.base_url` to override the URL there.
 - `1password2otel healthcheck --config <path>` (or `--listen <host:port>`) - probe loopback `/healthz` for container `HEALTHCHECK`.
-- `1password2otel backfill --config <path> --since <RFC3339> --before <RFC3339>` - replay a bounded historical window using an ephemeral in-memory dedup set without modifying `checkpoint.json`.
+- `1password2otel backfill --config <path> --since <RFC3339> --before <RFC3339> [--dry-run]` - replay a bounded historical window using an ephemeral in-memory dedup set without modifying `checkpoint.json`. Pass `--dry-run` to fetch, filter, and enrich the window and print counts without sending anything to OTLP.
 - `1password2otel --version` - print build version, commit, and build date.
 
 With `check --live --dump-redacted-schema`, `schema_summary.insert_time_order` describes the order of non-empty string timestamps in the single page inspected. It reports `ascending`, `descending`, `equal` or `mixed`. If fewer than two timestamps are present, it reports `insufficient_events`. Valid RFC 3339 timestamps are compared as instants, including fractional seconds and offsets. If either timestamp in a pair is malformed, that pair is compared as text. Values in `observed_enums`, target types and field key names (including nested target keys) are printed verbatim only when they appear in the documented vocabulary for their path; all other values and key names are reported as `<unrecognised>`.
@@ -153,4 +153,4 @@ The backfill JSON summary counts backend-accepted records in `Emitted` and rejec
 
 During backfill, a rejected continuation token or a slice with more pages after `polling.max_pages_per_slice` causes the slice duration to halve and the slice to be retried, down to `1m`. If a continuation token is rejected at `1m`, backfill returns the API error. If the page cap is reached with more pages at `1m`, backfill returns a page-cap error.
 
-Backfill prints a JSON summary to stdout (`Slices`, `Fetched`, `Emitted`, `Excluded`, `Dropped`, and `DecodeErrors`). If an upstream audit event fails to decode, backfill logs a warning to stderr, skips that record, increments `DecodeErrors`, and continues without failing the command.
+Backfill prints a JSON summary to stdout (`Slices`, `Fetched`, `Emitted`, `Excluded`, `Dropped`, and `DecodeErrors`). With `--dry-run`, it also prints `DryRun` (`true`) and `WouldEmit` while keeping `Emitted` and `Dropped` at `0`. If an upstream audit event fails to decode, backfill logs a warning to stderr, skips that record, increments `DecodeErrors`, and continues without failing the command.

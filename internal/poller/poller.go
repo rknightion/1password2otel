@@ -85,9 +85,6 @@ func New(
 	if processor == nil {
 		return nil, errors.New("poller: processor is required")
 	}
-	if sink == nil {
-		return nil, errors.New("poller: log sink is required")
-	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = 60 * time.Second
 	}
@@ -140,6 +137,9 @@ func (p *Poller) Run(ctx context.Context) error {
 	if p.store == nil {
 		return errors.New("poller: checkpoint store is required for continuous Run")
 	}
+	if p.sink == nil {
+		return errors.New("poller: log sink is required")
+	}
 	p.logger.Info("starting 1Password Events API v3 poller",
 		"interval", p.cfg.Interval.String(),
 		"overlap", p.cfg.Overlap.String(),
@@ -178,6 +178,9 @@ func (p *Poller) Run(ctx context.Context) error {
 func (p *Poller) PollOnce(ctx context.Context) error {
 	if p.store == nil {
 		return errors.New("poller: checkpoint store is required")
+	}
+	if p.sink == nil {
+		return errors.New("poller: log sink is required")
 	}
 
 	startWall := p.clock()
@@ -378,13 +381,10 @@ func (p *Poller) pollSlice(ctx context.Context, wm time.Time, sliceEnd *time.Tim
 
 		pageToken = resp.NextPageToken
 
-		// Proactively pace if upstream rate-limit headroom runs low.
-		if resp.RateLimit.Present && resp.RateLimit.Remaining < rateLimitLowWater && !resp.RateLimit.Reset.IsZero() {
-			if wait := resp.RateLimit.Reset.Sub(p.clock().UTC()); wait > 0 {
-				wait = min(wait, maxRateLimitWait)
-				if sErr := p.sleep(ctx, wait); sErr != nil {
-					return sErr
-				}
+		// Proactively pace if upstream rate-limit headroom runs low before the next page.
+		if page+1 < p.cfg.MaxPagesPerSlice {
+			if sErr := p.paceRateLimit(ctx, resp.RateLimit); sErr != nil {
+				return sErr
 			}
 		}
 	}
@@ -484,23 +484,70 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 
 // BackfillSummary reports the outcome of a bounded historical backfill run.
 type BackfillSummary struct {
+	DryRun       bool
 	Slices       int
 	Fetched      int
 	Emitted      int
+	WouldEmit    int
 	Excluded     int
 	Dropped      int
 	DecodeErrors int
 }
 
+// MarshalJSON omits DryRun and WouldEmit on live backfill runs for output
+// compatibility, and always includes them when DryRun is true.
+func (s BackfillSummary) MarshalJSON() ([]byte, error) {
+	if !s.DryRun {
+		return json.Marshal(struct {
+			Slices       int
+			Fetched      int
+			Emitted      int
+			Excluded     int
+			Dropped      int
+			DecodeErrors int
+		}{
+			Slices:       s.Slices,
+			Fetched:      s.Fetched,
+			Emitted:      s.Emitted,
+			Excluded:     s.Excluded,
+			Dropped:      s.Dropped,
+			DecodeErrors: s.DecodeErrors,
+		})
+	}
+	return json.Marshal(struct {
+		DryRun       bool
+		Slices       int
+		Fetched      int
+		Emitted      int
+		WouldEmit    int
+		Excluded     int
+		Dropped      int
+		DecodeErrors int
+	}{
+		DryRun:       true,
+		Slices:       s.Slices,
+		Fetched:      s.Fetched,
+		Emitted:      0,
+		WouldEmit:    s.WouldEmit,
+		Excluded:     s.Excluded,
+		Dropped:      0,
+		DecodeErrors: s.DecodeErrors,
+	})
+}
+
 // Backfill replays a bounded historical [since, before) window using an ephemeral
 // in-memory deduplication set without reading or modifying checkpoint.json.
-func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (BackfillSummary, error) {
+// When dryRun is true, records are fetched and processed without calling the log sink.
+func (p *Poller) Backfill(ctx context.Context, since, before time.Time, dryRun bool) (BackfillSummary, error) {
 	if !since.Before(before) {
 		return BackfillSummary{}, errors.New("backfill: since must be earlier than before")
 	}
+	if !dryRun && p.sink == nil {
+		return BackfillSummary{}, errors.New("poller: log sink is required")
+	}
 
 	seen := make(map[string]struct{})
-	var summary BackfillSummary
+	summary := BackfillSummary{DryRun: dryRun}
 	cursor := since.UTC()
 	limit := before.UTC()
 	sliceDur := p.cfg.CatchupSliceDuration
@@ -521,6 +568,7 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (Backfil
 		startExcl := cursor.Add(-time.Nanosecond)
 		var pageToken string
 		completed := false
+		var lastRateLimit onepassword.RateLimit
 
 		for page := 0; page < p.cfg.MaxPagesPerSlice; page++ {
 			req := onepassword.ListAuditEventsRequest{MaxPageSize: p.cfg.MaxPageSize}
@@ -565,24 +613,39 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (Backfil
 			}
 
 			if len(admitted) > 0 {
-				expRes, expErr := p.sink.ExportBatch(ctx, admitted)
-				summary.Emitted += expRes.AcceptedCount()
-				summary.Dropped += len(expRes.PoisonDropped) + int(expRes.PartialRejected)
-				if expErr != nil {
-					return summary, expErr
+				if dryRun {
+					summary.WouldEmit += len(admitted)
+				} else {
+					expRes, expErr := p.sink.ExportBatch(ctx, admitted)
+					summary.Emitted += expRes.AcceptedCount()
+					summary.Dropped += len(expRes.PoisonDropped) + int(expRes.PartialRejected)
+					if expErr != nil {
+						return summary, expErr
+					}
 				}
 			}
 
 			if resp.NextPageToken == "" {
 				completed = true
+				lastRateLimit = resp.RateLimit
 				break
 			}
 			pageToken = resp.NextPageToken
+			if page+1 < p.cfg.MaxPagesPerSlice || sliceDur > minSliceDuration {
+				if pErr := p.paceRateLimit(ctx, resp.RateLimit); pErr != nil {
+					return summary, pErr
+				}
+			}
 		}
 
 		if completed {
 			summary.Slices++
 			cursor = end
+			if cursor.Before(limit) {
+				if pErr := p.paceRateLimit(ctx, lastRateLimit); pErr != nil {
+					return summary, pErr
+				}
+			}
 		} else {
 			if sliceDur <= minSliceDuration {
 				return summary, fmt.Errorf("backfill: slice at %s exceeded max_pages_per_slice even at minimum %s", cursor.Format(time.RFC3339), minSliceDuration)
@@ -591,6 +654,17 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (Backfil
 		}
 	}
 	return summary, nil
+}
+
+func (p *Poller) paceRateLimit(ctx context.Context, rl onepassword.RateLimit) error {
+	if !rl.Present || rl.Remaining >= rateLimitLowWater || rl.Reset.IsZero() {
+		return nil
+	}
+	wait := rl.Reset.Sub(p.clock().UTC())
+	if wait <= 0 {
+		return nil
+	}
+	return p.sleep(ctx, min(wait, maxRateLimitWait))
 }
 
 func (p *Poller) halveSliceDuration() {
