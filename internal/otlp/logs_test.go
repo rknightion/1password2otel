@@ -439,3 +439,155 @@ func TestLogExporterTLSEnvPreservesRedirectBlockingAndErrors(t *testing.T) {
 		t.Fatal("NewLogExporter succeeded with half-set client cert/key")
 	}
 }
+
+func TestLogExporterCheck(t *testing.T) {
+	t.Run("sends empty ExportLogsServiceRequest and checks auth and response", func(t *testing.T) {
+		var hits atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/logs" {
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			}
+			if got := r.Header.Get("Content-Type"); got != "application/x-protobuf" {
+				t.Errorf("Content-Type = %q, want application/x-protobuf", got)
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer synthetic-token" {
+				t.Errorf("Authorization = %q, want Bearer synthetic-token", got)
+			}
+			req := decodeOTLPRequest(t, r)
+			if len(req.ResourceLogs) != 0 {
+				t.Fatalf("expected 0 ResourceLogs in preflight probe, got %d", len(req.ResourceLogs))
+			}
+			respBytes, err := proto.Marshal(&collectorlogspb.ExportLogsServiceResponse{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(respBytes)
+		}))
+		defer srv.Close()
+
+		exp, err := NewLogExporter(LogExporterConfig{
+			Endpoint:   srv.URL + "/v1/logs",
+			AuthHeader: "Bearer synthetic-token",
+			HTTPClient: srv.Client(),
+			MaxRetries: -1,
+		})
+		if err != nil {
+			t.Fatalf("NewLogExporter: %v", err)
+		}
+		if err := exp.Check(context.Background()); err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("hits = %d, want 1", hits.Load())
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   []byte
+	}{
+		{"401 unauthorized", http.StatusUnauthorized, []byte("unauthorized")},
+		{"403 forbidden", http.StatusForbidden, []byte("forbidden")},
+		{"500 internal error", http.StatusInternalServerError, []byte("server error")},
+		{"malformed 200 body", http.StatusOK, []byte("not-protobuf")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write(tc.body)
+			}))
+			defer srv.Close()
+
+			exp, err := NewLogExporter(LogExporterConfig{
+				Endpoint:    srv.URL + "/v1/logs",
+				HTTPClient:  srv.Client(),
+				MaxRetries:  1,
+				BaseBackoff: time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("NewLogExporter: %v", err)
+			}
+			if err := exp.Check(context.Background()); err == nil {
+				t.Fatalf("Check succeeded on %s, want error", tc.name)
+			}
+		})
+	}
+
+	t.Run("connection refused fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.NewServeMux())
+		url := srv.URL + "/v1/logs"
+		srv.Close()
+
+		exp, err := NewLogExporter(LogExporterConfig{
+			Endpoint:    url,
+			MaxRetries:  1,
+			BaseBackoff: time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewLogExporter: %v", err)
+		}
+		if err := exp.Check(context.Background()); err == nil {
+			t.Fatal("Check succeeded against closed server, want error")
+		}
+	})
+
+	t.Run("honours OTEL_EXPORTER_OTLP_LOGS mTLS env vars", func(t *testing.T) {
+		dir := t.TempDir()
+		certFile, keyFile, clientCert := writeTestClientKeyPair(t, dir, "client")
+
+		var hits atomic.Int64
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			req := decodeOTLPRequest(t, r)
+			if len(req.ResourceLogs) != 0 {
+				t.Fatalf("expected 0 ResourceLogs, got %d", len(req.ResourceLogs))
+			}
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		pool := x509.NewCertPool()
+		pool.AddCert(clientCert)
+		srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS12}
+		srv.StartTLS()
+		defer srv.Close()
+
+		caFile := filepath.Join(dir, "ca.crt")
+		if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Without trusted CA, Check must fail with TLS error.
+		untrustedExp, err := NewLogExporter(LogExporterConfig{
+			Endpoint:    srv.URL + "/v1/logs",
+			MaxRetries:  -1,
+			BaseBackoff: time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewLogExporter (untrusted): %v", err)
+		}
+		if err := untrustedExp.Check(context.Background()); err == nil {
+			t.Fatal("Check succeeded without CA or client cert")
+		}
+
+		t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", caFile)
+		t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE", certFile)
+		t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY", keyFile)
+
+		exp, err := NewLogExporter(LogExporterConfig{
+			Endpoint:   srv.URL + "/v1/logs",
+			MaxRetries: -1,
+		})
+		if err != nil {
+			t.Fatalf("NewLogExporter (mTLS): %v", err)
+		}
+		if err := exp.Check(context.Background()); err != nil {
+			t.Fatalf("Check (mTLS): %v", err)
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("hits = %d, want 1", hits.Load())
+		}
+	})
+}

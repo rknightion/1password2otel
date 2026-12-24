@@ -155,6 +155,33 @@ func NewLogExporter(cfg LogExporterConfig) (*LogExporter, error) {
 	}, nil
 }
 
+// Check verifies the configured OTLP/HTTP logs endpoint by sending a valid,
+// empty ExportLogsServiceRequest (zero log records; the OTLP specification
+// defines resource_logs as repeated and allows an empty request) using the
+// exporter's configured TLS transport, headers, authentication, and redirect
+// policy.
+func (e *LogExporter) Check(ctx context.Context) error {
+	payload, err := e.marshalRequest(&collectorlogspb.ExportLogsServiceRequest{})
+	if err != nil {
+		return fmt.Errorf("otlp: marshal preflight logs protobuf: %w", err)
+	}
+
+	statusCode, respBody, retryAfter, reqErr := e.postWithRetries(ctx, payload)
+	if reqErr != nil {
+		return reqErr
+	}
+	if statusCode >= 200 && statusCode < 300 {
+		if _, err := decodeLogsResponse(statusCode, respBody); err != nil {
+			return err
+		}
+		return nil
+	}
+	if retryAfter > 0 {
+		return fmt.Errorf("otlp: logs preflight HTTP %d (retry_after=%s)", statusCode, retryAfter)
+	}
+	return fmt.Errorf("otlp: logs preflight HTTP %d: %s", statusCode, truncateSanitised(string(respBody)))
+}
+
 // ExportBatch sends one batch (of any length, chunked internally to BatchSize)
 // synchronously. Transient errors return a non-nil error together with any
 // earlier batches that were already acknowledged so callers can persist dedup
@@ -184,12 +211,10 @@ func (e *LogExporter) sendChunk(ctx context.Context, chunk []*events.LogRecord, 
 
 	// HTTP 200 OK: inspect ExportLogsServiceResponse.PartialSuccess.
 	if statusCode >= 200 && statusCode < 300 {
-		var pbResp collectorlogspb.ExportLogsServiceResponse
-		if len(respBody) > 0 {
-			if err := proto.Unmarshal(respBody, &pbResp); err != nil {
-				e.metrics.RecordExportRequest(ctx, "logs", "error")
-				return fmt.Errorf("otlp: decode logs response HTTP %d: %w", statusCode, err)
-			}
+		pbResp, err := decodeLogsResponse(statusCode, respBody)
+		if err != nil {
+			e.metrics.RecordExportRequest(ctx, "logs", "error")
+			return err
 		}
 		if ps := pbResp.GetPartialSuccess(); ps != nil && ps.GetRejectedLogRecords() > 0 {
 			rejected := ps.GetRejectedLogRecords()
@@ -358,6 +383,10 @@ func (e *LogExporter) marshal(records []*events.LogRecord) ([]byte, error) {
 		},
 	}
 
+	return e.marshalRequest(req)
+}
+
+func (e *LogExporter) marshalRequest(req *collectorlogspb.ExportLogsServiceRequest) ([]byte, error) {
 	raw, err := proto.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -375,6 +404,17 @@ func (e *LogExporter) marshal(records []*events.LogRecord) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func decodeLogsResponse(statusCode int, respBody []byte) (*collectorlogspb.ExportLogsServiceResponse, error) {
+	var pbResp collectorlogspb.ExportLogsServiceResponse
+	if len(respBody) == 0 {
+		return &pbResp, nil
+	}
+	if err := proto.Unmarshal(respBody, &pbResp); err != nil {
+		return nil, fmt.Errorf("otlp: decode logs response HTTP %d: %w", statusCode, err)
+	}
+	return &pbResp, nil
 }
 
 func safeUnixNano(t time.Time) uint64 {
