@@ -7,13 +7,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	collectorlogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/rknightion/1password2otel/internal/events"
+	"github.com/rknightion/1password2otel/internal/telemetry"
+	"github.com/rknightion/1password2otel/internal/telemetry/semconv"
 )
 
 func decodeOTLPRequest(t *testing.T, r *http.Request) *collectorlogspb.ExportLogsServiceRequest {
@@ -171,5 +176,116 @@ func TestLogExporterTransient500FailsCleanly(t *testing.T) {
 	}
 	if len(res.Accepted) != 0 {
 		t.Fatalf("expected 0 accepted on 503, got %d", len(res.Accepted))
+	}
+}
+
+func collectLogExportRequests(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	counts := make(map[string]int64)
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != semconv.ExportRequestsName {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("%s: unexpected data type %T", m.Name, m.Data)
+			}
+			for _, dp := range sum.DataPoints {
+				sig, _ := dp.Attributes.Value(semconv.SignalKey)
+				res, _ := dp.Attributes.Value(semconv.ResultKey)
+				if sig.AsString() == "logs" {
+					counts[res.AsString()] += dp.Value
+				}
+			}
+		}
+	}
+	return counts
+}
+
+func TestLogExporterMalformed2xxResponseFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer srv.Close()
+
+	reader := sdkmetric.NewManualReader()
+	metrics, err := telemetry.New(context.Background(), telemetry.Config{Region: "eu", Reader: reader})
+	if err != nil {
+		t.Fatalf("telemetry.New: %v", err)
+	}
+	t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
+
+	exp, err := NewLogExporter(LogExporterConfig{
+		Endpoint:   srv.URL + "/v1/logs",
+		HTTPClient: srv.Client(),
+		Metrics:    metrics,
+		MaxRetries: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewLogExporter: %v", err)
+	}
+
+	res, err := exp.ExportBatch(context.Background(), []*events.LogRecord{makeRecord("E1"), makeRecord("E2")})
+	if err == nil {
+		t.Fatalf("ExportBatch succeeded on malformed 2xx body, want error")
+	}
+	if len(res.Accepted) != 0 || len(res.PartialBatches) != 0 || len(res.PoisonDropped) != 0 || res.PartialRejected != 0 {
+		t.Fatalf("res = %+v, want zero accepted/partial/dropped records", res)
+	}
+
+	counts := collectLogExportRequests(t, reader)
+	if counts["error"] != 1 || counts["ok"] != 0 {
+		t.Fatalf("export.requests logs counts = %v, want error=1 ok=0", counts)
+	}
+}
+
+func TestLogExporterMalformed2xxPreservesEarlierChunks(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if calls.Add(1) == 2 {
+			_, _ = w.Write([]byte{0xff, 0xff})
+		}
+	}))
+	defer srv.Close()
+
+	reader := sdkmetric.NewManualReader()
+	metrics, err := telemetry.New(context.Background(), telemetry.Config{Region: "eu", Reader: reader})
+	if err != nil {
+		t.Fatalf("telemetry.New: %v", err)
+	}
+	t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
+
+	exp, err := NewLogExporter(LogExporterConfig{
+		Endpoint:   srv.URL + "/v1/logs",
+		BatchSize:  1,
+		HTTPClient: srv.Client(),
+		Metrics:    metrics,
+		MaxRetries: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewLogExporter: %v", err)
+	}
+
+	res, err := exp.ExportBatch(context.Background(), []*events.LogRecord{makeRecord("E1"), makeRecord("E2")})
+	if err == nil {
+		t.Fatalf("ExportBatch succeeded on malformed second chunk 2xx body, want error")
+	}
+	if len(res.Accepted) != 1 || res.Accepted[0].EventID != "E1" {
+		t.Fatalf("Accepted = %+v, want [E1]", res.Accepted)
+	}
+	if len(res.PartialBatches) != 0 || len(res.PoisonDropped) != 0 || res.PartialRejected != 0 {
+		t.Fatalf("res = %+v, want no partial/dropped records", res)
+	}
+
+	counts := collectLogExportRequests(t, reader)
+	if counts["ok"] != 1 || counts["error"] != 1 {
+		t.Fatalf("export.requests logs counts = %v, want ok=1 error=1", counts)
 	}
 }
