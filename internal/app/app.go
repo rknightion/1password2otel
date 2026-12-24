@@ -351,8 +351,10 @@ func Healthcheck(ctx context.Context, cfgPath string) error {
 }
 
 // Backfill replays a bounded historical [since, before) window using an
-// ephemeral in-memory dedup set without touching checkpoint.json.
-func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, before time.Time, logger *slog.Logger) (poller.BackfillSummary, error) {
+// ephemeral in-memory dedup set without touching checkpoint.json. When dryRun is
+// true, events are fetched and processed without instantiating or calling the
+// OTLP log exporter.
+func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, before time.Time, dryRun bool, logger *slog.Logger) (poller.BackfillSummary, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	}
@@ -368,18 +370,22 @@ func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, befor
 	if err != nil {
 		return poller.BackfillSummary{}, err
 	}
-	logExporter, err := otlp.NewLogExporter(otlp.LogExporterConfig{
-		Endpoint:    resolved.LogsEndpoint,
-		Compression: resolved.Config.OTLP.Compression,
-		Timeout:     resolved.Config.OTLP.Timeout.Std(),
-		BatchSize:   resolved.Config.OTLP.BatchSize,
-		Headers:     resolved.Headers,
-		AuthHeader:  resolved.Secrets.OTLPAuthHeader,
-		Version:     build.Version,
-		Logger:      logger,
-	})
-	if err != nil {
-		return poller.BackfillSummary{}, err
+	var logExporter poller.LogSink
+	if !dryRun {
+		exp, expErr := otlp.NewLogExporter(otlp.LogExporterConfig{
+			Endpoint:    resolved.LogsEndpoint,
+			Compression: resolved.Config.OTLP.Compression,
+			Timeout:     resolved.Config.OTLP.Timeout.Std(),
+			BatchSize:   resolved.Config.OTLP.BatchSize,
+			Headers:     resolved.Headers,
+			AuthHeader:  resolved.Secrets.OTLPAuthHeader,
+			Version:     build.Version,
+			Logger:      logger,
+		})
+		if expErr != nil {
+			return poller.BackfillSummary{}, expErr
+		}
+		logExporter = exp
 	}
 	catLayers, err := initCatalog(ctx, resolved, build, logger, nil, false)
 	if err != nil {
@@ -394,7 +400,7 @@ func Backfill(ctx context.Context, cfgPath string, build BuildInfo, since, befor
 	if err != nil {
 		return poller.BackfillSummary{}, err
 	}
-	return p.Backfill(ctx, since, before)
+	return p.Backfill(ctx, since, before, dryRun)
 }
 
 func buildOnePasswordClient(resolved *config.Resolved, build BuildInfo, metrics *telemetry.Metrics) (*onepassword.Client, error) {

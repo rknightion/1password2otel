@@ -408,7 +408,7 @@ func TestPollerAdaptiveSliceHalvingOnPageToken400AndBackfill(t *testing.T) {
 
 	// Backfill runs ephemerally without modifying checkpoint watermark.
 	wmBefore := st.ScanWatermark()
-	bfSummary, err := p.Backfill(context.Background(), now.Add(-3*time.Hour-5*time.Minute), now.Add(-2*time.Hour-5*time.Minute))
+	bfSummary, err := p.Backfill(context.Background(), now.Add(-3*time.Hour-5*time.Minute), now.Add(-2*time.Hour-5*time.Minute), false)
 	if err != nil {
 		t.Fatalf("Backfill: %v", err)
 	}
@@ -476,7 +476,7 @@ func TestBackfillSliceRetry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			summary, err := p.Backfill(t.Context(), since, before)
+			summary, err := p.Backfill(t.Context(), since, before, false)
 			if calls < len(tc.steps) {
 				t.Fatalf("Backfill stopped before request %q: %v", tc.steps[calls].query, err)
 			}
@@ -645,7 +645,7 @@ func TestPollerBackfillPartialAckCountsAcceptedRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	summary, err := p.Backfill(t.Context(), since, before)
+	summary, err := p.Backfill(t.Context(), since, before, false)
 	if err != nil {
 		t.Fatalf("Backfill: %v", err)
 	}
@@ -675,7 +675,7 @@ func TestPollerBackfillLogsAndCountsDecodeErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summary, err := p.Backfill(t.Context(), since, before)
+	summary, err := p.Backfill(t.Context(), since, before, false)
 	if err != nil {
 		t.Fatalf("Backfill unexpected error: %v", err)
 	}
@@ -965,4 +965,189 @@ type partialFailLogSink struct {
 
 func (s *partialFailLogSink) ExportBatch(_ context.Context, records []*events.LogRecord) (otlp.ExportResult, error) {
 	return otlp.ExportResult{Accepted: records[:1]}, s.failErr
+}
+
+func TestBackfillDryRun(t *testing.T) {
+	since := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	before := since.Add(2 * time.Minute)
+	page := []json.RawMessage{
+		rawEventJSON("E_ALLOW_1", since.Add(10*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		rawEventJSON("E_ALLOW_1", since.Add(10*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		rawEventJSON("E_EXCL_1", since.Add(20*time.Second), "vault-item-usage", "vault-item.fetch", "V_PERS", "P"),
+		json.RawMessage(`{"id":123}`),
+	}
+	client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+		return onepassword.ListAuditEventsResponse{Results: page, ServerTime: before}, nil
+	}}
+	proc := events.NewProcessor(events.ProcessorConfig{
+		Mode:   "scoped",
+		Vaults: map[string]string{"V_AUTO": "automation"},
+	})
+	p, err := New(Config{CatchupSliceDuration: 10 * time.Minute, Logger: slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))}, client, proc, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("New with nil sink: %v", err)
+	}
+
+	summary, err := p.Backfill(t.Context(), since, before, true)
+	if err != nil {
+		t.Fatalf("Backfill dry-run: %v", err)
+	}
+	if !summary.DryRun || summary.Slices != 1 || summary.Fetched != 2 || summary.Emitted != 0 || summary.WouldEmit != 1 || summary.Excluded != 1 || summary.Dropped != 0 || summary.DecodeErrors != 1 {
+		t.Fatalf("unexpected dry-run summary: %+v", summary)
+	}
+
+	raw, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatalf("marshal summary: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal summary: %v", err)
+	}
+	if got["DryRun"] != true || got["WouldEmit"] != float64(1) || got["Emitted"] != float64(0) {
+		t.Fatalf("dry-run JSON = %s, want DryRun=true WouldEmit=1 Emitted=0", raw)
+	}
+
+	// Empty dry-run still renders DryRun=true and WouldEmit=0 explicitly.
+	emptyClient := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+		return onepassword.ListAuditEventsResponse{ServerTime: before}, nil
+	}}
+	pEmpty, err := New(Config{CatchupSliceDuration: 10 * time.Minute}, emptyClient, proc, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("New empty: %v", err)
+	}
+	emptySummary, err := pEmpty.Backfill(t.Context(), since, before, true)
+	if err != nil {
+		t.Fatalf("empty Backfill dry-run: %v", err)
+	}
+	emptyRaw, err := json.Marshal(emptySummary)
+	if err != nil {
+		t.Fatalf("marshal empty summary: %v", err)
+	}
+	if !strings.Contains(string(emptyRaw), `"WouldEmit":0`) || !strings.Contains(string(emptyRaw), `"DryRun":true`) {
+		t.Fatalf("empty dry-run JSON = %s, want explicit DryRun=true and WouldEmit=0", emptyRaw)
+	}
+}
+
+func TestBackfillRateLimitPacing(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-2 * time.Minute)
+	before := now
+
+	t.Run("paces between pages and slices with clamped wait and skips trailing sleep", func(t *testing.T) {
+		var step int
+		client := &stubEventsClient{fn: func(_ context.Context, req onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			step++
+			switch step {
+			case 1:
+				// Slice 1 page 1: low remaining with reset beyond maxRateLimitWait -> clamped sleep 30s before page 2.
+				return onepassword.ListAuditEventsResponse{
+					NextPageToken: "p2",
+					RateLimit:     onepassword.RateLimit{Present: true, Remaining: rateLimitLowWater - 1, Reset: now.Add(2 * time.Minute)},
+				}, nil
+			case 2:
+				// Slice 1 page 2: low remaining with 8s until reset, more slices remain -> sleep 8s before slice 2.
+				if req.PageToken != "p2" {
+					t.Fatalf("step 2 PageToken = %q, want p2", req.PageToken)
+				}
+				return onepassword.ListAuditEventsResponse{
+					RateLimit: onepassword.RateLimit{Present: true, Remaining: 1, Reset: now.Add(8 * time.Second)},
+				}, nil
+			case 3:
+				// Slice 2 (final slice): remaining >= low water -> no sleep, and even if low, final slice must not sleep.
+				return onepassword.ListAuditEventsResponse{
+					RateLimit: onepassword.RateLimit{Present: true, Remaining: 0, Reset: now.Add(20 * time.Second)},
+				}, nil
+			default:
+				t.Fatalf("unexpected step %d", step)
+				return onepassword.ListAuditEventsResponse{}, nil
+			}
+		}}
+
+		var sleeps []time.Duration
+		p, err := New(Config{
+			CatchupSliceDuration: time.Minute,
+			MaxPagesPerSlice:     5,
+			Clock:                func() time.Time { return now },
+			Sleep: func(_ context.Context, d time.Duration) error {
+				sleeps = append(sleeps, d)
+				return nil
+			},
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), nil, &stubLogSink{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		summary, err := p.Backfill(t.Context(), since, before, false)
+		if err != nil {
+			t.Fatalf("Backfill: %v", err)
+		}
+		if summary.Slices != 2 {
+			t.Fatalf("Slices = %d, want 2", summary.Slices)
+		}
+		wantSleeps := []time.Duration{maxRateLimitWait, 8 * time.Second}
+		if !slices.Equal(sleeps, wantSleeps) {
+			t.Fatalf("sleeps = %v, want %v", sleeps, wantSleeps)
+		}
+	})
+
+	t.Run("does not sleep when headroom is at or above threshold", func(t *testing.T) {
+		var step int
+		client := &stubEventsClient{fn: func(_ context.Context, _ onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			step++
+			rl := onepassword.RateLimit{Present: true, Remaining: rateLimitLowWater, Reset: now.Add(15 * time.Second)}
+			if step == 1 {
+				return onepassword.ListAuditEventsResponse{NextPageToken: "p2", RateLimit: rl}, nil
+			}
+			return onepassword.ListAuditEventsResponse{RateLimit: rl}, nil
+		}}
+
+		var sleeps int
+		p, err := New(Config{
+			CatchupSliceDuration: time.Minute,
+			MaxPagesPerSlice:     5,
+			Clock:                func() time.Time { return now },
+			Sleep: func(_ context.Context, _ time.Duration) error {
+				sleeps++
+				return nil
+			},
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), nil, &stubLogSink{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := p.Backfill(t.Context(), since, before, false); err != nil {
+			t.Fatalf("Backfill: %v", err)
+		}
+		if sleeps != 0 {
+			t.Fatalf("sleeps = %d, want 0 when Remaining == %d", sleeps, rateLimitLowWater)
+		}
+	})
+
+	t.Run("respects context cancellation during rate-limit sleep", func(t *testing.T) {
+		client := &stubEventsClient{fn: func(_ context.Context, _ onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			return onepassword.ListAuditEventsResponse{
+				NextPageToken: "p2",
+				RateLimit:     onepassword.RateLimit{Present: true, Remaining: 0, Reset: now.Add(10 * time.Second)},
+			}, nil
+		}}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		p, err := New(Config{
+			CatchupSliceDuration: time.Minute,
+			MaxPagesPerSlice:     5,
+			Clock:                func() time.Time { return now },
+			Sleep: func(c context.Context, _ time.Duration) error {
+				cancel()
+				return c.Err()
+			},
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), nil, &stubLogSink{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := p.Backfill(ctx, since, before, false); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Backfill error = %v, want context.Canceled", err)
+		}
+	})
 }

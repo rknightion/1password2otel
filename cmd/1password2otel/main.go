@@ -93,7 +93,7 @@ func printRootUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  1password2otel check --config <path> [--live] [--dump-redacted-schema]")
 	_, _ = fmt.Fprintln(w, "  1password2otel check --live --region <eu|us|ca|ent> [flags]")
 	_, _ = fmt.Fprintln(w, "  1password2otel healthcheck --config <path>")
-	_, _ = fmt.Fprintln(w, "  1password2otel backfill --config <path> --since <RFC3339> --before <RFC3339>")
+	_, _ = fmt.Fprintln(w, "  1password2otel backfill --config <path> --since <RFC3339> --before <RFC3339> [--dry-run]")
 	_, _ = fmt.Fprintln(w, "  1password2otel --version")
 }
 
@@ -134,6 +134,7 @@ func runBackfill(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	cfgPath := fs.String("config", "", "Path to YAML configuration file (required)")
 	sinceRaw := fs.String("since", "", "Inclusive start timestamp in RFC 3339 UTC (required)")
 	beforeRaw := fs.String("before", "", "Exclusive end timestamp in RFC 3339 UTC (required)")
+	dryRun := fs.Bool("dry-run", false, "Fetch and process the window without sending to OTLP or modifying checkpoint.json")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -157,7 +158,7 @@ func runBackfill(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 
 	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	summary, err := app.Backfill(ctx, *cfgPath, buildInfo(), since.UTC(), before.UTC(), logger)
+	summary, err := app.Backfill(ctx, *cfgPath, buildInfo(), since.UTC(), before.UTC(), *dryRun, logger)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: backfill failed: %v\n", err)
 		return 1

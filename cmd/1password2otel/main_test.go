@@ -31,6 +31,9 @@ func TestRunVersionAndHelp(t *testing.T) {
 	if !strings.Contains(stdout.String(), "check --live") {
 		t.Fatalf("unexpected --help output: %q", stdout.String())
 	}
+	if !strings.Contains(stdout.String(), "backfill --config <path> --since <RFC3339> --before <RFC3339> [--dry-run]") {
+		t.Fatalf("unexpected backfill usage in --help output: %q", stdout.String())
+	}
 }
 
 func TestRunCheckOfflineAndLiveSchemaProbe(t *testing.T) {
