@@ -17,6 +17,10 @@ import (
 	"github.com/rknightion/1password2otel/internal/events"
 	"github.com/rknightion/1password2otel/internal/onepassword"
 	"github.com/rknightion/1password2otel/internal/otlp"
+	"github.com/rknightion/1password2otel/internal/telemetry"
+	"github.com/rknightion/1password2otel/internal/telemetry/semconv"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	collectorlogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -425,5 +429,165 @@ func TestBackfillSliceRetry(t *testing.T) {
 				t.Errorf("Backfill completed %d slices, want %d", summary.Slices, tc.wantSlices)
 			}
 		})
+	}
+}
+
+func TestPollerPartialAckRecordsMetricsForAllBatchEvents(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	page := []json.RawMessage{
+		rawEventJSON("E1", now.Add(-4*time.Minute), "sign-in", "sign-in.evaluate", "V_AUTO", "U"),
+		rawEventJSON("E2", now.Add(-3*time.Minute), "vault", "vault.access.grant", "V_AUTO", "U"),
+		rawEventJSON("E3", now.Add(-2*time.Minute), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+	}
+	client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+		return onepassword.ListAuditEventsResponse{Results: page, ServerTime: now}, nil
+	}}
+	partial, err := proto.Marshal(&collectorlogspb.ExportLogsServiceResponse{
+		PartialSuccess: &collectorlogspb.ExportLogsPartialSuccess{RejectedLogRecords: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(partial)
+	}))
+	defer srv.Close()
+
+	reader := sdkmetric.NewManualReader()
+	metrics, err := telemetry.New(t.Context(), telemetry.Config{Region: "eu", Reader: reader})
+	if err != nil {
+		t.Fatalf("telemetry.New: %v", err)
+	}
+	t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
+
+	exporter, err := otlp.NewLogExporter(otlp.LogExporterConfig{
+		Endpoint:   srv.URL,
+		BatchSize:  10,
+		HTTPClient: srv.Client(),
+		Metrics:    metrics,
+		MaxRetries: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := checkpoint.Open(t.TempDir(), checkpoint.Fingerprint("eu", "CID_1"), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	p, err := New(Config{
+		InitialLookback: 10 * time.Minute,
+		Clock:           func() time.Time { return now },
+	}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, exporter, metrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.PollOnce(t.Context()); err != nil {
+		t.Fatalf("PollOnce: %v", err)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	emittedByGroup := map[string]int64{}
+	var automationTotal, droppedPartial int64
+	var ingestLagCount, syncLagCount uint64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch m.Name {
+			case semconv.EventsEmittedName:
+				for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					ag, _ := dp.Attributes.Value(semconv.ActionGroupKey)
+					emittedByGroup[ag.AsString()] += dp.Value
+				}
+			case semconv.AutomationUsageName:
+				for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					automationTotal += dp.Value
+				}
+			case semconv.ExportDroppedName:
+				for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					reason, _ := dp.Attributes.Value(semconv.ReasonKey)
+					if reason.AsString() == "partial_rejection" {
+						droppedPartial += dp.Value
+					}
+				}
+			case semconv.EventIngestLagName:
+				for _, dp := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+					ingestLagCount += dp.Count
+				}
+			case semconv.EventClientSyncLagName:
+				for _, dp := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+					syncLagCount += dp.Count
+				}
+			}
+		}
+	}
+
+	if emittedByGroup["sign_in"] != 1 || emittedByGroup["vault_access"] != 1 || emittedByGroup["item_read"] != 1 {
+		t.Fatalf("events.emitted by action_group = %v, want sign_in=1 vault_access=1 item_read=1", emittedByGroup)
+	}
+	if automationTotal != 1 {
+		t.Fatalf("automation.usage = %d, want 1", automationTotal)
+	}
+	if ingestLagCount != 3 || syncLagCount != 3 {
+		t.Fatalf("lag counts ingest=%d sync=%d, want 3 and 3", ingestLagCount, syncLagCount)
+	}
+	if droppedPartial != 2 {
+		t.Fatalf("export.dropped partial_rejection = %d, want 2", droppedPartial)
+	}
+}
+
+func TestPollerBackfillPartialAckCountsAcceptedRecords(t *testing.T) {
+	since := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	before := since.Add(2 * time.Minute)
+	page := []json.RawMessage{
+		rawEventJSON("E1", since.Add(10*time.Second), "sign-in", "sign-in.evaluate", "V_AUTO", "U"),
+		rawEventJSON("E2", since.Add(20*time.Second), "vault", "vault.access.grant", "V_AUTO", "U"),
+		rawEventJSON("E3", since.Add(30*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		rawEventJSON("E4", since.Add(40*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+	}
+	client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+		return onepassword.ListAuditEventsResponse{Results: page, ServerTime: before}, nil
+	}}
+	partial, err := proto.Marshal(&collectorlogspb.ExportLogsServiceResponse{
+		PartialSuccess: &collectorlogspb.ExportLogsPartialSuccess{RejectedLogRecords: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if calls.Add(1) == 1 {
+			_, _ = w.Write(partial)
+		}
+	}))
+	defer srv.Close()
+
+	exporter, err := otlp.NewLogExporter(otlp.LogExporterConfig{
+		Endpoint:   srv.URL,
+		BatchSize:  3,
+		HTTPClient: srv.Client(),
+		MaxRetries: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Config{CatchupSliceDuration: 10 * time.Minute}, client,
+		events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), nil, exporter, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := p.Backfill(t.Context(), since, before)
+	if err != nil {
+		t.Fatalf("Backfill: %v", err)
+	}
+	if summary.Fetched != 4 || summary.Emitted != 2 || summary.Dropped != 2 {
+		t.Fatalf("BackfillSummary = %+v, want Fetched=4 Emitted=2 Dropped=2", summary)
 	}
 }
