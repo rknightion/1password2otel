@@ -3,9 +3,12 @@ package events
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 )
 
 func attrMap(attrs []Attr) map[string]string {
@@ -512,8 +515,393 @@ func TestProcessorStrictPIIOmitsFreeFormCatalogEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process ev2: %v", err)
 	}
-	attrs2 := attrMap(dec2.Record.Attributes)
-	if val, ok := attrs2["onepassword.item.category"]; ok {
-		t.Fatalf("strict StripPII must reject free-form custom item.category, got %q", val)
+	if dec2.Record.Attributes != nil {
+		attrs2 := attrMap(dec2.Record.Attributes)
+		if val, ok := attrs2["onepassword.item.category"]; ok {
+			t.Fatalf("strict StripPII must reject free-form custom item.category, got %q", val)
+		}
+	}
+}
+
+func TestProcessorStandardOTelSIEMAttributes(t *testing.T) {
+	hmacKey := bytes.Repeat([]byte{0x5a}, 32)
+	observed := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	humanEvent := json.RawMessage(`{
+		"id": "EVT_HUMAN_1",
+		"create_time": "2026-12-24T11:59:00Z",
+		"insert_time": "2026-12-24T11:59:05Z",
+		"category": "vault-item-usage",
+		"action": "vault-item.fill",
+		"actor": {"type": "user", "id": "USR_RAW_CANARY_42", "name": "Alice Example", "email": "alice.canary@example.com"},
+		"context": {
+			"origin": "1Password Browser",
+			"client": {"name": "1Password Extension", "version": "8.10.0"},
+			"os": {"name": "macOS", "version": "15.2"},
+			"device": {"id": "DEV_CANARY_1", "model": "MacBookPro18,3", "name": "alice-laptop"},
+			"location": {"ip_address": "203.0.113.42", "city": "London", "region_code": "ENG", "latitude": 51.5074, "longitude": -0.1278},
+			"session": {"id": "SESS_CANARY_42", "login_time": "2026-12-24T09:00:00Z"},
+			"user_agent": "Mozilla/5.0 op_o_c_SECRET_TOKEN_CANARY"
+		},
+		"targets": [
+			{"type": "vault", "id": "VLT_1", "vault": {"id": "VLT_1", "type": "U", "type_description": "user-created"}},
+			{"type": "vault-item", "id": "ITEM_1", "vault_item": {"id": "ITEM_1", "version": 2}}
+		],
+		"outcome": {"result": "success"}
+	}`)
+
+	wantHMAC := HMACActorID(hmacKey, "USR_RAW_CANARY_42")
+
+	// Compile-time verified OTel semconv v1.43.0 attribute keys.
+	kUserID := string(otelsemconv.UserIDKey)
+	kUserHash := string(otelsemconv.UserHashKey)
+	kUserFullName := string(otelsemconv.UserFullNameKey)
+	kUserEmail := string(otelsemconv.UserEmailKey)
+	kClientAddress := string(otelsemconv.ClientAddressKey)
+	kUserAgentOrig := string(otelsemconv.UserAgentOriginalKey)
+	kOSName := string(otelsemconv.OSNameKey)
+	kOSVersion := string(otelsemconv.OSVersionKey)
+	kSessionID := string(otelsemconv.SessionIDKey)
+
+	cases := []struct {
+		name      string
+		cfg       ProcessorConfig
+		want      map[string]string
+		forbidden []string
+	}{
+		{
+			name: "default full mode raw human actor",
+			cfg: ProcessorConfig{
+				Mode:        "tenant",
+				StripPII:    false,
+				ActorIDMode: "raw",
+			},
+			want: map[string]string{
+				kUserID:        "USR_RAW_CANARY_42",
+				kUserFullName:  "Alice Example",
+				kUserEmail:     "alice.canary@example.com",
+				kClientAddress: "203.0.113.42",
+				kUserAgentOrig: "Mozilla/5.0 [REDACTED_TOKEN]",
+				kOSName:        "macOS",
+				kOSVersion:     "15.2",
+				kSessionID:     "SESS_CANARY_42",
+			},
+			forbidden: []string{
+				kUserHash,
+				string(otelsemconv.UserNameKey),
+				string(otelsemconv.GeoLocationLatKey),
+				string(otelsemconv.GeoLocationLonKey),
+				string(otelsemconv.DeviceIDKey),
+			},
+		},
+		{
+			name: "full mode raw with emit_actor_hmac emits both user.id and user.hash",
+			cfg: ProcessorConfig{
+				Mode:          "tenant",
+				StripPII:      false,
+				ActorIDMode:   "raw",
+				EmitActorHMAC: true,
+				HMACKey:       hmacKey,
+			},
+			want: map[string]string{
+				kUserID:        "USR_RAW_CANARY_42",
+				kUserHash:      wantHMAC,
+				kUserFullName:  "Alice Example",
+				kUserEmail:     "alice.canary@example.com",
+				kClientAddress: "203.0.113.42",
+				kUserAgentOrig: "Mozilla/5.0 [REDACTED_TOKEN]",
+				kOSName:        "macOS",
+				kOSVersion:     "15.2",
+				kSessionID:     "SESS_CANARY_42",
+			},
+		},
+		{
+			name: "full mode actor_id_mode hmac uses user.hash and omits user.id",
+			cfg: ProcessorConfig{
+				Mode:        "tenant",
+				StripPII:    false,
+				ActorIDMode: "hmac",
+				HMACKey:     hmacKey,
+			},
+			want: map[string]string{
+				kUserHash:      wantHMAC,
+				kUserFullName:  "Alice Example",
+				kUserEmail:     "alice.canary@example.com",
+				kClientAddress: "203.0.113.42",
+				kUserAgentOrig: "Mozilla/5.0 [REDACTED_TOKEN]",
+				kOSName:        "macOS",
+				kOSVersion:     "15.2",
+				kSessionID:     "SESS_CANARY_42",
+			},
+			forbidden: []string{kUserID},
+		},
+		{
+			name: "full mode actor_id_mode omit omits user.id and user.hash",
+			cfg: ProcessorConfig{
+				Mode:        "tenant",
+				StripPII:    false,
+				ActorIDMode: "omit",
+			},
+			want: map[string]string{
+				kUserFullName:  "Alice Example",
+				kUserEmail:     "alice.canary@example.com",
+				kClientAddress: "203.0.113.42",
+				kUserAgentOrig: "Mozilla/5.0 [REDACTED_TOKEN]",
+				kOSName:        "macOS",
+				kOSVersion:     "15.2",
+				kSessionID:     "SESS_CANARY_42",
+			},
+			forbidden: []string{kUserID, kUserHash},
+		},
+		{
+			name: "strip_pii default omit suppresses all PII-bearing standard attributes",
+			cfg: ProcessorConfig{
+				Mode:     "tenant",
+				StripPII: true,
+			},
+			want: map[string]string{
+				kOSName: "macOS",
+			},
+			forbidden: []string{
+				kUserID,
+				kUserHash,
+				kUserFullName,
+				kUserEmail,
+				kClientAddress,
+				kUserAgentOrig,
+				kOSVersion,
+				kSessionID,
+				string(otelsemconv.GeoLocationLatKey),
+				string(otelsemconv.GeoLocationLonKey),
+			},
+		},
+		{
+			name: "strip_pii with actor_id_mode hmac emits user.hash and os.name only",
+			cfg: ProcessorConfig{
+				Mode:        "tenant",
+				StripPII:    true,
+				ActorIDMode: "hmac",
+				HMACKey:     hmacKey,
+			},
+			want: map[string]string{
+				kUserHash: wantHMAC,
+				kOSName:   "macOS",
+			},
+			forbidden: []string{
+				kUserID,
+				kUserFullName,
+				kUserEmail,
+				kClientAddress,
+				kUserAgentOrig,
+				kOSVersion,
+				kSessionID,
+			},
+		},
+		{
+			name: "strip_pii with explicit actor_id_mode raw still omits PII-bearing standard attributes",
+			cfg: ProcessorConfig{
+				Mode:        "tenant",
+				StripPII:    true,
+				ActorIDMode: "raw",
+			},
+			want: map[string]string{
+				kOSName: "macOS",
+			},
+			forbidden: []string{
+				kUserID,
+				kUserHash,
+				kUserFullName,
+				kUserEmail,
+				kClientAddress,
+				kUserAgentOrig,
+				kOSVersion,
+				kSessionID,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := NewProcessor(tc.cfg)
+			dec, err := proc.Process(humanEvent, observed)
+			if err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			if !dec.Admitted || dec.Record == nil {
+				t.Fatalf("expected admitted record, got %+v", dec)
+			}
+			attrs := attrMap(dec.Record.Attributes)
+			for k, wantVal := range tc.want {
+				if got := attrs[k]; got != wantVal {
+					t.Errorf("%s = %q, want %q", k, got, wantVal)
+				}
+			}
+			for _, k := range tc.forbidden {
+				if got, exists := attrs[k]; exists {
+					t.Errorf("forbidden attribute %s emitted with value %q", k, got)
+				}
+			}
+			if tc.cfg.ActorIDMode == "hmac" || tc.cfg.ActorIDMode == "omit" {
+				for _, a := range dec.Record.Attributes {
+					if strings.HasPrefix(a.Key, "user.") && strings.Contains(a.Value, "USR_RAW_CANARY_42") {
+						t.Errorf("raw actor ID leaked into %s=%q", a.Key, a.Value)
+					}
+				}
+			}
+			if strings.Contains(attrs[kUserAgentOrig], "op_o_c_SECRET_TOKEN_CANARY") {
+				t.Errorf("secret token leaked into %s=%q", kUserAgentOrig, attrs[kUserAgentOrig])
+			}
+		})
+	}
+
+	// Non-human actors must NEVER emit any user.* attribute, while keeping client/os/ua/session.
+	nonHumanTypes := []string{"service-account", "oauth-app", "system", "unknown-bot"}
+	for _, actorType := range nonHumanTypes {
+		t.Run("non-human actor "+actorType+" never emits user.*", func(t *testing.T) {
+			raw := json.RawMessage(fmt.Sprintf(`{
+				"id": "EVT_NONHUMAN_%s",
+				"create_time": "2026-12-24T11:59:00Z",
+				"insert_time": "2026-12-24T11:59:05Z",
+				"category": "vault-item-usage",
+				"action": "vault-item.fetch",
+				"actor": {"type": %q, "id": "NONHUMAN_ID_1", "name": "Automation Principal", "email": "bot@example.com"},
+				"context": {
+					"origin": "1Password CLI",
+					"os": {"name": "Linux", "version": "6.12"},
+					"location": {"ip_address": "198.51.100.20"},
+					"session": {"id": "SESS_BOT_1"},
+					"user_agent": "op/2.30.0"
+				},
+				"targets": [{"type": "vault", "id": "VLT_1", "vault": {"id": "VLT_1", "type": "U"}}],
+				"outcome": {"result": "success"}
+			}`, actorType, actorType))
+
+			proc := NewProcessor(ProcessorConfig{
+				Mode:          "tenant",
+				StripPII:      false,
+				ActorIDMode:   "raw",
+				EmitActorHMAC: true,
+				HMACKey:       hmacKey,
+			})
+			dec, err := proc.Process(raw, observed)
+			if err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			attrs := attrMap(dec.Record.Attributes)
+			for _, a := range dec.Record.Attributes {
+				if strings.HasPrefix(a.Key, "user.") {
+					t.Errorf("non-human actor %q emitted forbidden %s=%q", actorType, a.Key, a.Value)
+				}
+			}
+			if attrs[kClientAddress] != "198.51.100.20" {
+				t.Errorf("%s = %q, want 198.51.100.20", kClientAddress, attrs[kClientAddress])
+			}
+			if attrs[kUserAgentOrig] != "op/2.30.0" {
+				t.Errorf("%s = %q, want op/2.30.0", kUserAgentOrig, attrs[kUserAgentOrig])
+			}
+			if attrs[kOSName] != "Linux" || attrs[kOSVersion] != "6.12" {
+				t.Errorf("os attrs = %q / %q", attrs[kOSName], attrs[kOSVersion])
+			}
+			if attrs[kSessionID] != "SESS_BOT_1" {
+				t.Errorf("%s = %q, want SESS_BOT_1", kSessionID, attrs[kSessionID])
+			}
+		})
+	}
+}
+
+func TestProcessorMetadataCapsAndOnePasswordPriority(t *testing.T) {
+	hmacKey := bytes.Repeat([]byte{0x33}, 32)
+	cat := stubCatalog{
+		vaults: map[string]VaultMeta{"VLT_DENSE": {Name: "Dense Vault"}},
+		items:  map[string]ItemMeta{"ITEM_DENSE": {Title: "Dense Item", Category: "API_CREDENTIAL", Tags: []string{"a", "b"}}},
+	}
+	proc := NewProcessor(ProcessorConfig{
+		Mode:          "tenant",
+		AccountAlias:  "org-dense",
+		Vaults:        map[string]string{"VLT_DENSE": "dense"},
+		StripPII:      false,
+		ActorIDMode:   "raw",
+		EmitActorHMAC: true,
+		HMACKey:       hmacKey,
+		Catalog:       cat,
+	})
+	observed := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	dense := json.RawMessage(`{
+		"id": "EVT_DENSE_1",
+		"create_time": "2026-12-24T11:59:00Z",
+		"insert_time": "2026-12-24T11:59:05Z",
+		"category": "vault-item-usage",
+		"action": "vault-item.update",
+		"correlation_id": "CORR_DENSE",
+		"actor": {"type": "user", "id": "USR_DENSE", "name": "Dense User", "email": "dense@example.com"},
+		"context": {
+			"account": {"id": "ACCT_DENSE", "name": "Dense Org"},
+			"origin": "1Password Web",
+			"client": {"name": "web", "version": "1.2.3"},
+			"os": {"name": "Linux", "version": "6.12"},
+			"device": {"id": "DEV_DENSE", "model": "x86_64", "name": "dense-host"},
+			"location": {"ip_address": "203.0.113.99", "city": "London", "region_code": "ENG", "latitude": 51.5, "longitude": -0.1},
+			"session": {"id": "SESS_DENSE", "login_time": "2026-12-24T10:00:00Z"},
+			"user_agent": "Mozilla/5.0 Dense"
+		},
+		"targets": [
+			{"type": "vault", "id": "VLT_DENSE", "vault": {"id": "VLT_DENSE", "type": "U", "type_description": "user-created"}},
+			{"type": "vault-item", "id": "ITEM_DENSE", "vault_item": {"id": "ITEM_DENSE", "version": 7}},
+			{"type": "user", "id": "TGT_U", "user": {"id": "TGT_U", "name": "Target User", "email": "target@example.com"}},
+			{"type": "device", "id": "TGT_D", "device": {"id": "TGT_D", "model": "iPhone"}},
+			{"type": "delegated-session", "delegated_session": {"session_id": "DS1", "root_session_id": "RS1", "new_device_id": "ND1"}},
+			{"type": "sign-in", "sign_in": {"stage": "verified"}},
+			{"type": "api-access-token", "api_access_token": {"subject_type": "client", "subject_id": "CID_1"}}
+		],
+		"diff": {"type": "item-update", "old_value": {"blob": "` + strings.Repeat("x", 4096) + `"}, "new_value": {"blob": "` + strings.Repeat("y", 4096) + `"}},
+		"outcome": {"result": "success", "reason": "ok"}
+	}`)
+
+	dec, err := proc.Process(dense, observed)
+	if err != nil {
+		t.Fatalf("Process dense: %v", err)
+	}
+	if len(dec.Record.Attributes) > maxMetadataEntries {
+		t.Fatalf("attribute count = %d, exceeds cap %d", len(dec.Record.Attributes), maxMetadataEntries)
+	}
+	totalBytes := 0
+	seenStandard := false
+	for _, a := range dec.Record.Attributes {
+		totalBytes += len(a.Key) + len(a.Value)
+		if strings.HasPrefix(a.Key, "geo.") {
+			t.Errorf("unexpected geo attribute emitted: %s=%q", a.Key, a.Value)
+		}
+		if strings.HasPrefix(a.Key, "onepassword.") {
+			if seenStandard {
+				t.Errorf("onepassword attribute %s appeared after standard OTel attribute", a.Key)
+			}
+		} else {
+			seenStandard = true
+		}
+	}
+	if totalBytes > maxMetadataBytes {
+		t.Fatalf("attribute bytes = %d, exceeds cap %d", totalBytes, maxMetadataBytes)
+	}
+	if !seenStandard {
+		t.Fatalf("expected standard OTel attributes on dense event")
+	}
+
+	// Verify attrBuilder itself strictly enforces both entry and byte caps.
+	bEntries := newAttrBuilder(false)
+	for i := range maxMetadataEntries + 25 {
+		bEntries.add(fmt.Sprintf("k%03d", i), "v")
+	}
+	if len(bEntries.attrs) != maxMetadataEntries {
+		t.Fatalf("attrBuilder entry cap = %d, want %d", len(bEntries.attrs), maxMetadataEntries)
+	}
+
+	bBytes := newAttrBuilder(false)
+	bigVal := strings.Repeat("a", maxFullAttrLen)
+	for i := range maxMetadataEntries {
+		bBytes.add(fmt.Sprintf("key_%03d", i), bigVal)
+	}
+	if bBytes.bytes > maxMetadataBytes {
+		t.Fatalf("attrBuilder byte cap = %d, exceeds %d", bBytes.bytes, maxMetadataBytes)
 	}
 }

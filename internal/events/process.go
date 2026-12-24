@@ -284,8 +284,8 @@ func (p *Processor) project(
 
 	// Actor ID and Day-1 keyed HMAC-SHA256 correlation.
 	actorID := strings.TrimSpace(ev.Actor.ID)
+	var actorHMAC string
 	if actorID != "" {
-		var actorHMAC string
 		if len(p.cfg.HMACKey) > 0 && (p.cfg.ActorIDMode == "hmac" || p.cfg.EmitActorHMAC) {
 			actorHMAC = HMACActorID(p.cfg.HMACKey, actorID)
 		}
@@ -461,6 +461,11 @@ func (p *Processor) project(
 		b.add("onepassword.user_agent", ev.Context.UserAgent)
 	}
 
+	// Standard OpenTelemetry Semantic Conventions (v1.43.0) SIEM attributes,
+	// emitted by default beside onepassword.* while obeying existing privacy
+	// settings and structured metadata caps.
+	addStandardOTelAttrs(b, ev, actorType, actorID, actorHMAC, p.cfg)
+
 	var body string
 	if p.cfg.StripPII {
 		body = buildStrictBody(ev, outcome, actorType, eval)
@@ -502,6 +507,40 @@ func (p *Processor) project(
 		CreateTime:       createTime,
 		HasCreateTime:    hasCreate,
 		HasInsertTime:    hasInsert,
+	}
+}
+
+func addStandardOTelAttrs(b *attrBuilder, ev *FullEvent, actorType, actorID, actorHMAC string, cfg ProcessorConfig) {
+	// user.* attributes apply strictly to human actors, never service accounts,
+	// OAuth applications, or system actors.
+	if actorType == "user" {
+		if !cfg.StripPII {
+			if actorID != "" && cfg.ActorIDMode == "raw" {
+				b.add("user.id", actorID)
+			}
+			b.add("user.full_name", ev.Actor.Name)
+			b.add("user.email", ev.Actor.Email)
+		}
+		if actorHMAC != "" && (cfg.ActorIDMode == "hmac" || cfg.EmitActorHMAC) {
+			b.add("user.hash", actorHMAC)
+		}
+	}
+
+	if ev.Context.OS != nil {
+		b.add("os.name", ev.Context.OS.Name)
+		if !cfg.StripPII {
+			b.add("os.version", ev.Context.OS.Version)
+		}
+	}
+
+	if !cfg.StripPII {
+		if ev.Context.Location != nil {
+			b.add("client.address", ev.Context.Location.IPAddress)
+		}
+		b.add("user_agent.original", ev.Context.UserAgent)
+		if ev.Context.Session != nil {
+			b.add("session.id", ev.Context.Session.ID)
+		}
 	}
 }
 
