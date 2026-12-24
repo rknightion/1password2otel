@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.0](https://github.com/rknightion/1password2otel/compare/v0.3.2...v0.4.0) (2026-12-24)
+
+
+### Features
+
+* **backfill:** add --dry-run preview mode and proactive rate-limit pacing ([#147](https://github.com/rknightion/1password2otel/issues/147)) ([fca7c3a](https://github.com/rknightion/1password2otel/commit/fca7c3a904bf1d956ac6aebc2d8483db9700a401))
+* **check:** verify state, checkpoint, and OTLP logs in live preflight ([#150](https://github.com/rknightion/1password2otel/issues/150)) ([0c15a19](https://github.com/rknightion/1password2otel/commit/0c15a191e959aa43a27676f1361b0f594fb73d69))
+* **events:** emit standard OpenTelemetry SIEM attributes by default ([#141](https://github.com/rknightion/1password2otel/issues/141)) ([d01ed2b](https://github.com/rknightion/1password2otel/commit/d01ed2bcf3479cf69637cdafbb061767dc568137))
+* **otlp:** support OTLP TLS and mTLS environment variables for logs ([#143](https://github.com/rknightion/1password2otel/issues/143)) ([fbbd1db](https://github.com/rknightion/1password2otel/commit/fbbd1dbc00bf6f1e9b144154704c10ae7b11da44))
+
+
+### Bug Fixes
+
+* **schema:** restrict redacted schema probe to documented vocabularies ([#145](https://github.com/rknightion/1password2otel/issues/145)) ([73e5137](https://github.com/rknightion/1password2otel/commit/73e5137e910a54b448a83fa82816a2d12e206473))
+
+
+### Performance
+
+* **checkpoint:** write compact JSON and skip redundant last-page save ([#138](https://github.com/rknightion/1password2otel/issues/138)) ([5625dd6](https://github.com/rknightion/1password2otel/commit/5625dd6b8ff29a4bd4f5e6ef5a839a93f8f5e10e))
+
 ## [0.3.2](https://github.com/rknightion/1password2otel/compare/v0.3.1...v0.3.2) (2026-12-24)
 
 
