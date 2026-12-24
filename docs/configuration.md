@@ -151,3 +151,5 @@ With `check --live --dump-redacted-schema`, `schema_summary.insert_time_order` d
 Backfill selects events by `insert_time`, including `--since` and excluding `--before`. If you relied on an event exactly at `--before` being included, use a later `--before` to include it. For adjacent windows, use the first window's `--before` as the next window's `--since`.
 
 During backfill, a rejected continuation token or a slice with more pages after `polling.max_pages_per_slice` causes the slice duration to halve and the slice to be retried, down to `1m`. If a continuation token is rejected at `1m`, backfill returns the API error. If the page cap is reached with more pages at `1m`, backfill returns a page-cap error.
+
+Backfill prints a JSON summary to stdout (`Slices`, `Fetched`, `Emitted`, `Excluded`, `Dropped`, and `DecodeErrors`). If an upstream audit event fails to decode, backfill logs a warning to stderr, skips that record, increments `DecodeErrors`, and continues without failing the command.

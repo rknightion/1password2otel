@@ -476,11 +476,12 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 
 // BackfillSummary reports the outcome of a bounded historical backfill run.
 type BackfillSummary struct {
-	Slices   int
-	Fetched  int
-	Emitted  int
-	Excluded int
-	Dropped  int
+	Slices       int
+	Fetched      int
+	Emitted      int
+	Excluded     int
+	Dropped      int
+	DecodeErrors int
 }
 
 // Backfill replays a bounded historical [since, before) window using an ephemeral
@@ -537,6 +538,8 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (Backfil
 			for _, raw := range resp.Results {
 				dec, decErr := p.processor.Process(raw, observed)
 				if decErr != nil {
+					p.logger.Warn("failed to decode upstream audit event; skipping malformed record", "error", decErr.Error())
+					summary.DecodeErrors++
 					continue
 				}
 				if dec.EventID != "" {
