@@ -81,7 +81,9 @@ Standard OpenTelemetry environment variables are honoured when the corresponding
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` -> per-signal overrides
 - `OTEL_EXPORTER_OTLP_HEADERS` -> merged under `otlp.headers`
 - `OTEL_RESOURCE_ATTRIBUTES` -> attached to OTLP Resources (`service.version` is always stripped from the Metrics Resource and pinned to the binary version on the Logs Resource)
-- `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY` (and their `OTEL_EXPORTER_OTLP_LOGS_` and `OTEL_EXPORTER_OTLP_METRICS_` per-signal overrides) -> custom CA bundle and mTLS client keypair for OTLP export; when unset, export uses the system trust store (or `SSL_CERT_FILE`). For log export, half-set client keypairs and unreadable or invalid certificate files fail startup.
+- `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY` (and their `OTEL_EXPORTER_OTLP_LOGS_` and `OTEL_EXPORTER_OTLP_METRICS_` per-signal overrides) -> custom CA bundle and mTLS client keypair for OTLP export; when unset, export uses the system trust store (or `SSL_CERT_FILE`).
+
+For log export, a non-empty `OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE` overrides the generic CA bundle. The selected bundle replaces the system trust store. Set `OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY` together to override the generic client pair; a partial override cannot use the missing half of the generic pair. Each log TLS file must be a regular PEM file of at most `4194304` bytes. Unreadable files, invalid certificates and incomplete or mismatched client pairs fail startup. A backfill dry run does not initialise the log exporter and therefore does not validate these log TLS files.
 
 ## Scope and privacy modes
 
@@ -152,5 +154,7 @@ Backfill selects events by `insert_time`, including `--since` and excluding `--b
 The backfill JSON summary counts backend-accepted records in `Emitted` and rejected records in `Dropped`, including the counts reported for partially accepted requests. Unlike the continuous poller's [emission metric](telemetry.md#metrics), `Emitted` does not count the rejected records in those requests.
 
 During backfill, a rejected continuation token or a slice with more pages after `polling.max_pages_per_slice` causes the slice duration to halve and the slice to be retried, down to `1m`. If a continuation token is rejected at `1m`, backfill returns the API error. If the page cap is reached with more pages at `1m`, backfill returns a page-cap error.
+
+During polling and backfill, when the Events API reports fewer than `30` requests remaining and a future reset time, the poller waits until reset for up to `30s` before the next page. Backfill also waits between slices when another slice remains.
 
 Backfill prints a JSON summary to stdout (`Slices`, `Fetched`, `Emitted`, `Excluded`, `Dropped`, and `DecodeErrors`). With `--dry-run`, it also prints `DryRun` (`true`) and `WouldEmit` while keeping `Emitted` and `Dropped` at `0`. If an upstream audit event fails to decode, backfill logs a warning to stderr, skips that record, increments `DecodeErrors`, and continues without failing the command.

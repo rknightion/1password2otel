@@ -23,7 +23,7 @@ Every audit event is exported as an OTLP `LogRecord` with `event_name="onepasswo
 
 ### Standard OpenTelemetry SIEM attributes
 
-Alongside `onepassword.*`, every OTLP log record emits standard OpenTelemetry Semantic Conventions (`v1.43.0`) attributes by default so cross-source SIEM queries work without custom collector transforms. Standard attributes are appended after `onepassword.*` inside the same `61440`-byte and `100`-entry structured metadata caps, and are never added as metric labels.
+Alongside `onepassword.*`, OTLP log records include standard OpenTelemetry Semantic Conventions (`v1.43.0`) attributes by default when the source fields are present and privacy settings permit them. Standard attributes are appended after `onepassword.*` inside the same `61440`-byte and `100`-entry structured metadata caps, so they can be omitted when the caps are reached. They are never added as metric labels.
 
 | Standard attribute | 1Password source | Actor scope | Emitted when |
 | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ Alongside `onepassword.*`, every OTLP log record emits standard OpenTelemetry Se
 | `user.email` | `actor.email` | Human actors only (`actor.type == "user"`) | `privacy.strip_pii: false` |
 | `client.address` | `context.location.ip_address` | Any actor where present | `privacy.strip_pii: false` |
 | `user_agent.original` | `context.user_agent` (tokens redacted) | Any actor where present | `privacy.strip_pii: false` |
-| `os.name` | `context.os.name` | Any actor where present | Always (both `strip_pii` modes) |
+| `os.name` | `context.os.name` | Any actor where present | Both `strip_pii` modes |
 | `os.version` | `context.os.version` | Any actor where present | `privacy.strip_pii: false` |
 | `session.id` | `context.session.id` | Any actor where present | `privacy.strip_pii: false` |
 
