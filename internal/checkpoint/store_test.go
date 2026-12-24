@@ -125,6 +125,143 @@ func TestStoreRejectsCorruptJSONAndBadSchema(t *testing.T) {
 	}
 }
 
+func TestCheckDirNonLockingAndRecoveryGuidance(t *testing.T) {
+	t.Run("passes while lock is held and leaves no extra files", func(t *testing.T) {
+		dir := t.TempDir()
+		fp := Fingerprint("eu", "CLIENT_LOCKED")
+
+		st, err := Open(dir, fp, 100)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		st.SetScanWatermark(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+		if err := st.Save(); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+
+		beforeEntries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckDir(dir, fp); err != nil {
+			t.Fatalf("CheckDir while locked: %v", err)
+		}
+		afterEntries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(beforeEntries) != len(afterEntries) {
+			t.Fatalf("CheckDir changed directory entries: before=%d after=%d", len(beforeEntries), len(afterEntries))
+		}
+		for i := range beforeEntries {
+			if beforeEntries[i].Name() != afterEntries[i].Name() {
+				t.Fatalf("directory entry %d = %q, want %q", i, afterEntries[i].Name(), beforeEntries[i].Name())
+			}
+		}
+	})
+
+	t.Run("passes on fresh uncreated directory without creating it", func(t *testing.T) {
+		parent := t.TempDir()
+		nested := filepath.Join(parent, "not-created", "state")
+		if err := CheckDir(nested, Fingerprint("eu", "CLIENT_FRESH")); err != nil {
+			t.Fatalf("CheckDir on uncreated dir: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(parent, "not-created")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("CheckDir created state directory or ancestor: stat err = %v", err)
+		}
+		entries, err := os.ReadDir(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("CheckDir left files in parent: %v", entries)
+		}
+	})
+
+	t.Run("fails on unusable directory", func(t *testing.T) {
+		parent := t.TempDir()
+		filePath := filepath.Join(parent, "not-a-dir")
+		if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckDir(filePath, Fingerprint("eu", "CLIENT_A")); err == nil {
+			t.Fatal("CheckDir succeeded on regular file")
+		}
+		if err := CheckDir(filepath.Join(filePath, "child"), Fingerprint("eu", "CLIENT_A")); err == nil {
+			t.Fatal("CheckDir succeeded under non-directory path")
+		}
+
+		if os.Geteuid() != 0 {
+			roDir := filepath.Join(parent, "ro")
+			if err := os.Mkdir(roDir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+			if err := CheckDir(roDir, Fingerprint("eu", "CLIENT_A")); err == nil {
+				t.Fatal("CheckDir succeeded on read-only directory")
+			}
+			if err := CheckDir(filepath.Join(roDir, "nested"), Fingerprint("eu", "CLIENT_A")); err == nil {
+				t.Fatal("CheckDir succeeded under read-only ancestor")
+			}
+		}
+	})
+
+	t.Run("checkpoint compatibility errors include recovery guidance", func(t *testing.T) {
+		fp := Fingerprint("eu", "CLIENT_A")
+		cases := []struct {
+			name     string
+			content  string
+			wantErr  error
+			wantHint string
+		}{
+			{
+				name:     "corrupt json",
+				content:  "{corrupt",
+				wantErr:  ErrCorrupt,
+				wantHint: "backfill --since --before",
+			},
+			{
+				name:     "missing salt",
+				content:  `{"schema_version":1,"client_fingerprint":"` + fp + `","salt":""}`,
+				wantErr:  ErrCorrupt,
+				wantHint: "remove",
+			},
+			{
+				name:     "unsupported schema",
+				content:  `{"schema_version":99,"client_fingerprint":"` + fp + `","salt":"abc"}`,
+				wantErr:  ErrUnsupportedSchema,
+				wantHint: "upgrade or downgrade",
+			},
+			{
+				name:     "fingerprint mismatch",
+				content:  `{"schema_version":1,"client_fingerprint":"` + Fingerprint("us", "CLIENT_B") + `","salt":"abc"}`,
+				wantErr:  ErrFingerprintMismatch,
+				wantHint: "onepassword.region",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				statePath := filepath.Join(dir, stateFileName)
+				if err := os.WriteFile(statePath, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				err := CheckDir(dir, fp)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("CheckDir error = %v, want %v", err, tc.wantErr)
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, statePath) || !strings.Contains(msg, tc.wantHint) {
+					t.Fatalf("error message %q missing path %q or hint %q", msg, statePath, tc.wantHint)
+				}
+			})
+		}
+	})
+}
+
 func TestStoreSavesCompactJSONAndLoadsPrettyJSON(t *testing.T) {
 	dir := t.TempDir()
 	fp := Fingerprint("eu", "CLIENT_COMPACT")

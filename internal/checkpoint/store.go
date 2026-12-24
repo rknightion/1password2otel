@@ -73,12 +73,9 @@ type Store struct {
 // Open acquires an exclusive non-blocking flock on dir/checkpoint.lock and loads
 // dir/checkpoint.json if present. Corrupt state or fingerprint mismatches fail loudly.
 func Open(dir, clientFingerprint string, maxEntries int) (*Store, error) {
-	cleaned := filepath.Clean(strings.TrimSpace(dir))
-	if cleaned == "" || cleaned == "." && strings.TrimSpace(dir) == "" {
-		return nil, errors.New("checkpoint: directory must not be empty")
-	}
-	if strings.TrimSpace(clientFingerprint) == "" {
-		return nil, errors.New("checkpoint: client_fingerprint must not be empty")
+	cleaned, err := cleanDirAndFingerprint(dir, clientFingerprint)
+	if err != nil {
+		return nil, err
 	}
 	if maxEntries <= 0 {
 		maxEntries = defaultMaxDedupCap
@@ -115,40 +112,139 @@ func Open(dir, clientFingerprint string, maxEntries int) (*Store, error) {
 	return store, nil
 }
 
-func (s *Store) load(expectedFingerprint string) error {
-	raw, err := safefile.ReadRegular(s.statePath, maxStateFileBytes)
+// CheckDir verifies that dir (or its nearest existing ancestor if dir does not
+// yet exist) is a writable directory and that any existing checkpoint.json is
+// compatible with expectedFingerprint. It never acquires checkpoint.lock and
+// leaves no files or directories on disk.
+func CheckDir(dir, expectedFingerprint string) error {
+	cleaned, err := cleanDirAndFingerprint(dir, expectedFingerprint)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			salt, saltErr := randomSaltHex()
-			if saltErr != nil {
-				return saltErr
+		return err
+	}
+
+	info, err := os.Stat(cleaned)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("checkpoint: state directory %s is not a directory", cleaned)
+		}
+		if pErr := probeWritableDir(cleaned); pErr != nil {
+			return fmt.Errorf("checkpoint: state directory %s is not writable: %w", cleaned, pErr)
+		}
+		_, _, lErr := loadState(filepath.Join(cleaned, stateFileName), expectedFingerprint)
+		return lErr
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("checkpoint: stat state directory %s: %w", cleaned, err)
+	}
+
+	ancestor := filepath.Dir(cleaned)
+	for {
+		aInfo, aErr := os.Stat(ancestor)
+		if aErr == nil {
+			if !aInfo.IsDir() {
+				return fmt.Errorf("checkpoint: ancestor %s of state directory %s is not a directory", ancestor, cleaned)
 			}
-			s.state = State{
-				SchemaVersion:     SchemaVersion,
-				ClientFingerprint: expectedFingerprint,
-				Salt:              salt,
-				Dedup:             make(map[string]time.Time),
+			if pErr := probeWritableDir(ancestor); pErr != nil {
+				return fmt.Errorf("checkpoint: parent directory %s is not writable to create state directory %s: %w", ancestor, cleaned, pErr)
 			}
 			return nil
 		}
-		return fmt.Errorf("checkpoint: read state: %w", err)
+		if !errors.Is(aErr, os.ErrNotExist) {
+			return fmt.Errorf("checkpoint: stat ancestor %s of state directory %s: %w", ancestor, cleaned, aErr)
+		}
+		next := filepath.Dir(ancestor)
+		if next == ancestor {
+			return fmt.Errorf("checkpoint: no existing ancestor found for state directory %s", cleaned)
+		}
+		ancestor = next
+	}
+}
+
+func cleanDirAndFingerprint(dir, clientFingerprint string) (string, error) {
+	cleaned := filepath.Clean(strings.TrimSpace(dir))
+	if cleaned == "" || cleaned == "." && strings.TrimSpace(dir) == "" {
+		return "", errors.New("checkpoint: directory must not be empty")
+	}
+	if strings.TrimSpace(clientFingerprint) == "" {
+		return "", errors.New("checkpoint: client_fingerprint must not be empty")
+	}
+	return cleaned, nil
+}
+
+func probeWritableDir(dir string) error {
+	probe, err := os.CreateTemp(dir, ".preflight-*")
+	if err != nil {
+		return err
+	}
+	probePath := probe.Name()
+	closeErr := probe.Close()
+	removeErr := os.Remove(probePath)
+	if closeErr != nil {
+		return fmt.Errorf("close preflight probe %s: %w", probePath, closeErr)
+	}
+	if removeErr != nil {
+		return fmt.Errorf("remove preflight probe %s: %w", probePath, removeErr)
+	}
+	return nil
+}
+
+func loadState(statePath, expectedFingerprint string) (State, bool, error) {
+	raw, err := safefile.ReadRegular(statePath, maxStateFileBytes)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return State{}, false, nil
+		}
+		return State{}, false, fmt.Errorf("checkpoint: read state %s: %w", statePath, err)
 	}
 
 	var st State
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return fmt.Errorf("%w: %w", ErrCorrupt, err)
+		return State{}, false, fmt.Errorf(
+			"%w (%s): %w; stop 1password2otel, back up and remove %s so the next poll or '1password2otel backfill --since --before' can rebuild state",
+			ErrCorrupt, statePath, err, statePath,
+		)
 	}
 	if st.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: got %d, want %d", ErrUnsupportedSchema, st.SchemaVersion, SchemaVersion)
+		return State{}, false, fmt.Errorf(
+			"%w (%s): got %d, want %d; upgrade or downgrade 1password2otel to match schema_version %d, or stop 1password2otel, back up and remove %s and replay with '1password2otel backfill --since --before'",
+			ErrUnsupportedSchema, statePath, st.SchemaVersion, SchemaVersion, st.SchemaVersion, statePath,
+		)
 	}
 	if st.ClientFingerprint != expectedFingerprint {
-		return fmt.Errorf("%w: checkpoint has %q, current client has %q", ErrFingerprintMismatch, st.ClientFingerprint, expectedFingerprint)
+		return State{}, false, fmt.Errorf(
+			"%w (%s): checkpoint has %q, current client has %q; verify onepassword.region and OAuth client_id match this state directory, use a separate state.directory, or stop 1password2otel and back up/remove %s before switching accounts",
+			ErrFingerprintMismatch, statePath, st.ClientFingerprint, expectedFingerprint, statePath,
+		)
 	}
 	if strings.TrimSpace(st.Salt) == "" {
-		return fmt.Errorf("%w: missing dedup salt", ErrCorrupt)
+		return State{}, false, fmt.Errorf(
+			"%w (%s): missing dedup salt; stop 1password2otel, back up and remove %s so the next poll or '1password2otel backfill --since --before' can rebuild state",
+			ErrCorrupt, statePath, statePath,
+		)
 	}
 	if st.Dedup == nil {
 		st.Dedup = make(map[string]time.Time)
+	}
+	return st, true, nil
+}
+
+func (s *Store) load(expectedFingerprint string) error {
+	st, exists, err := loadState(s.statePath, expectedFingerprint)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		salt, saltErr := randomSaltHex()
+		if saltErr != nil {
+			return saltErr
+		}
+		s.state = State{
+			SchemaVersion:     SchemaVersion,
+			ClientFingerprint: expectedFingerprint,
+			Salt:              salt,
+			Dedup:             make(map[string]time.Time),
+		}
+		return nil
 	}
 	s.state = st
 	return nil

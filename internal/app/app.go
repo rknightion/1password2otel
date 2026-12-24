@@ -162,6 +162,8 @@ type CheckReport struct {
 	// may be enriched (enrichment.include_personal_vaults).
 	EnrichmentPersonalVaults bool                               `json:"enrichment_include_personal_vaults,omitempty"`
 	LiveChecked              bool                               `json:"live_checked"`
+	StateChecked             bool                               `json:"state_checked,omitempty"`
+	OTLPChecked              bool                               `json:"otlp_checked,omitempty"`
 	OAuthScope               string                             `json:"oauth_scope,omitempty"`
 	HasNextPage              bool                               `json:"has_next_page,omitempty"`
 	RateLimit                *onepassword.RateLimit             `json:"rate_limit,omitempty"`
@@ -169,7 +171,8 @@ type CheckReport struct {
 }
 
 // CheckConfig validates cfgPath offline and optionally performs a read-only
-// live connectivity and schema check without acquiring checkpoint.lock.
+// live connectivity, state directory, checkpoint, and OTLP logs preflight check
+// without acquiring checkpoint.lock.
 func CheckConfig(
 	ctx context.Context,
 	cfgPath string,
@@ -211,6 +214,23 @@ func CheckConfig(
 		return rep, nil
 	}
 
+	fp := checkpoint.Fingerprint(resolved.Config.OnePassword.Region, resolved.Secrets.OAuthClientID)
+	if err := checkpoint.CheckDir(resolved.Config.State.Directory, fp); err != nil {
+		return CheckReport{}, err
+	}
+	logExporter, err := otlp.NewLogExporter(otlp.LogExporterConfig{
+		Endpoint:    resolved.LogsEndpoint,
+		Compression: resolved.Config.OTLP.Compression,
+		Timeout:     resolved.Config.OTLP.Timeout.Std(),
+		BatchSize:   resolved.Config.OTLP.BatchSize,
+		Headers:     resolved.Headers,
+		AuthHeader:  resolved.Secrets.OTLPAuthHeader,
+		Version:     build.Version,
+	})
+	if err != nil {
+		return CheckReport{}, err
+	}
+
 	if maxPageSize <= 0 {
 		if dumpRedactedSchema {
 			maxPageSize = 100
@@ -240,7 +260,12 @@ func CheckConfig(
 		}
 		return CheckReport{}, err
 	}
+	if err := logExporter.Check(ctx); err != nil {
+		return CheckReport{}, err
+	}
 	rep.LiveChecked = true
+	rep.StateChecked = true
+	rep.OTLPChecked = true
 	rep.OAuthScope = probe.Scope
 	rep.HasNextPage = probe.HasNextPage
 	rep.RateLimit = &probe.RateLimit

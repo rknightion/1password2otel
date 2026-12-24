@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	collectorlogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestRunCheckLiveModes(t *testing.T) {
@@ -46,13 +51,13 @@ func TestRunCheckLiveModes(t *testing.T) {
 					if tc.schema {
 						pageSize = mode.schemaPageSize
 					}
-					var tokens, pages atomic.Int32
+					var tokens, pages, otlpChecks atomic.Int32
 					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if got := r.UserAgent(); got != mode.userAgent {
-							t.Errorf("%s user agent = %q, want %q", r.URL.Path, got, mode.userAgent)
-						}
 						switch r.Method + " " + r.URL.Path {
 						case "POST /v1/oauth/token":
+							if got := r.UserAgent(); got != mode.userAgent {
+								t.Errorf("%s user agent = %q, want %q", r.URL.Path, got, mode.userAgent)
+							}
 							tokens.Add(1)
 							if tc.name == "oauth error" {
 								w.WriteHeader(http.StatusBadRequest)
@@ -64,6 +69,9 @@ func TestRunCheckLiveModes(t *testing.T) {
 							}
 							fmt.Fprintf(w, `{"access_token":"synthetic-token","expires_in":900,"scope":%q}`, scope)
 						case "GET /v3/accounts/-/audit-events":
+							if got := r.UserAgent(); got != mode.userAgent {
+								t.Errorf("%s user agent = %q, want %q", r.URL.Path, got, mode.userAgent)
+							}
 							pages.Add(1)
 							q := r.URL.Query()
 							if q.Get("max_page_size") != pageSize || q.Has("page_token") || q.Has("end_time") {
@@ -84,6 +92,35 @@ func TestRunCheckLiveModes(t *testing.T) {
 								return
 							}
 							fmt.Fprint(w, `{"results":[{"id":"EVENT_CANARY","category":"vault-item-usage"}],"next_page_token":"synthetic-next"}`)
+						case "POST /v1/logs":
+							var rd io.Reader = r.Body
+							if r.Header.Get("Content-Encoding") == "gzip" {
+								gz, err := gzip.NewReader(r.Body)
+								if err != nil {
+									t.Errorf("gzip reader: %v", err)
+									w.WriteHeader(http.StatusBadRequest)
+									return
+								}
+								defer func() { _ = gz.Close() }()
+								rd = gz
+							}
+							raw, err := io.ReadAll(rd)
+							if err != nil {
+								t.Errorf("read OTLP body: %v", err)
+								w.WriteHeader(http.StatusBadRequest)
+								return
+							}
+							var req collectorlogspb.ExportLogsServiceRequest
+							if err := proto.Unmarshal(raw, &req); err != nil {
+								t.Errorf("proto.Unmarshal: %v", err)
+								w.WriteHeader(http.StatusBadRequest)
+								return
+							}
+							if len(req.ResourceLogs) != 0 {
+								t.Errorf("preflight OTLP ResourceLogs = %d, want 0", len(req.ResourceLogs))
+							}
+							otlpChecks.Add(1)
+							w.WriteHeader(http.StatusOK)
 						default:
 							t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 							http.NotFound(w, r)
@@ -112,8 +149,12 @@ func TestRunCheckLiveModes(t *testing.T) {
 					if tc.name == "oauth error" || tc.name == "wrong scope" {
 						wantPages = 0
 					}
-					if tokens.Load() != 1 || pages.Load() != wantPages {
-						t.Errorf("token requests = %d, page requests = %d; want 1 and %d", tokens.Load(), pages.Load(), wantPages)
+					wantOTLP := int32(0)
+					if mode.name == "config" && wantError == "" {
+						wantOTLP = 1
+					}
+					if tokens.Load() != 1 || pages.Load() != wantPages || otlpChecks.Load() != wantOTLP {
+						t.Errorf("token requests = %d, page requests = %d, otlp checks = %d; want 1, %d, and %d", tokens.Load(), pages.Load(), otlpChecks.Load(), wantPages, wantOTLP)
 					}
 					if wantError != "" {
 						if code != 1 || stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "error: "+wantError) {
@@ -159,6 +200,8 @@ func TestRunCheckSchemaInsertTimeOrder(t *testing.T) {
 					fmt.Fprint(w, `{"access_token":"synthetic-token","expires_in":900,"scope":"audit-events.view"}`)
 				case "GET /v3/accounts/-/audit-events":
 					fmt.Fprintf(w, `{"results":[%s]}`, strings.Join(tc.events, ","))
+				case "POST /v1/logs":
+					w.WriteHeader(http.StatusOK)
 				default:
 					http.NotFound(w, r)
 				}
@@ -209,6 +252,7 @@ func liveCheckConfig(t *testing.T, baseURL string) string {
 	idPath := filepath.Join(dir, "client_id")
 	secretPath := filepath.Join(dir, "client_secret")
 	catalogPath := filepath.Join(dir, "catalog.json")
+	stateDir := filepath.Join(dir, "state")
 	cfgPath := filepath.Join(dir, "config.yaml")
 	for path, data := range map[string]string{
 		idPath:      "synthetic-client",
@@ -223,12 +267,14 @@ func liveCheckConfig(t *testing.T, baseURL string) string {
 polling:
   initial_lookback: 5m
   request_timeout: 2s
+state:
+  directory: %q
 enrichment:
   mode: catalog_file
   catalog_file: %q
 otlp:
   endpoint: %q
-`, baseURL, idPath, secretPath, catalogPath, baseURL),
+`, baseURL, idPath, secretPath, stateDir, catalogPath, baseURL),
 	} {
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
@@ -255,10 +301,13 @@ func assertLiveCheckOutput(t *testing.T, out []byte, baseURL, scopeKey string, s
 		t.Errorf("missing scope or page metadata in %s", out)
 	}
 	if scopeKey == "oauth_scope" {
-		if report["scope"] != nil || string(report["live_checked"]) != "true" || string(report["enrichment_items"]) != "1" {
+		if report["scope"] != nil || string(report["live_checked"]) != "true" ||
+			string(report["state_checked"]) != "true" || string(report["otlp_checked"]) != "true" ||
+			string(report["enrichment_items"]) != "1" {
 			t.Errorf("incorrect live config fields in %s", out)
 		}
-	} else if report["oauth_scope"] != nil || report["live_checked"] != nil {
+	} else if report["oauth_scope"] != nil || report["live_checked"] != nil ||
+		report["state_checked"] != nil || report["otlp_checked"] != nil {
 		t.Errorf("config-only fields in flag report: %s", out)
 	}
 	if schema {
@@ -268,5 +317,45 @@ func assertLiveCheckOutput(t *testing.T, out []byte, baseURL, scopeKey string, s
 		}
 	} else if report["schema_summary"] != nil {
 		t.Errorf("unrequested schema summary: %s", out)
+	}
+}
+
+func TestRunCheckOfflineIgnoresUnreachableOTLPAndState(t *testing.T) {
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "client_id")
+	secretPath := filepath.Join(dir, "client_secret")
+	notADir := filepath.Join(dir, "not_a_dir")
+	cfgPath := filepath.Join(dir, "config.yaml")
+	for path, data := range map[string]string{
+		idPath:     "synthetic-client",
+		secretPath: "synthetic-secret",
+		notADir:    "file",
+		cfgPath: fmt.Sprintf(`onepassword:
+  region: eu
+  oauth:
+    client_id_file: %q
+    client_secret_file: %q
+state:
+  directory: %q
+otlp:
+  endpoint: http://127.0.0.1:1
+`, idPath, secretPath, notADir),
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"check", "--config", cfgPath}, &stdout, &stderr, func(string) (string, bool) { return "", false })
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("offline check exit = %d, stderr = %s", code, stderr.String())
+	}
+	var report map[string]json.RawMessage
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal report: %v", err)
+	}
+	if string(report["config_valid"]) != "true" || report["state_checked"] != nil || report["otlp_checked"] != nil {
+		t.Fatalf("unexpected offline report: %s", stdout.String())
 	}
 }
