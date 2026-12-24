@@ -12,7 +12,8 @@ import (
 // RedactedSchemaSummary captures structural JSON key paths, observed value
 // types, and safe low-cardinality structural enum values from Events API v3
 // responses. No identifiers, names, emails, IPs, locations, user agents,
-// tokens, or diff values are ever retained.
+// tokens, or diff values are ever retained. Values or key names that do not
+// match the expected structural shape are reported as "<unrecognised>".
 type RedactedSchemaSummary struct {
 	EventCount       int                 `json:"event_count"`
 	InsertTimeOrder  string              `json:"insert_time_order"`
@@ -22,25 +23,38 @@ type RedactedSchemaSummary struct {
 	TargetNestedKeys map[string][]string `json:"target_nested_keys"`
 }
 
+const (
+	maxEnumLen        = 64
+	unrecognisedValue = "<unrecognised>"
+)
+
+var knownOrigins = map[string]struct{}{
+	"1Password CLI":     {},
+	"API Token Service": {},
+	"Admin Console":     {},
+	"password_manager":  {},
+}
+
 // safeEnumPaths enumerates ONLY bounded structural vocabulary paths whose
-// string values are safe to report during a redacted schema probe.
-var safeEnumPaths = map[string]struct{}{
-	"category":                                {},
-	"action":                                  {},
-	"actor.type":                              {},
-	"context.origin":                          {},
-	"diff.type":                               {},
-	"outcome.result":                          {},
-	"outcome.reason":                          {},
-	"targets[].type":                          {},
-	"targets[].vault.type":                    {},
-	"targets[].vault.type_description":        {},
-	"targets[].account.state":                 {},
-	"targets[].account.state_description":     {},
-	"targets[].account.type":                  {},
-	"targets[].account.type_description":      {},
-	"targets[].api_access_token.subject_type": {},
-	"targets[].sign_in.stage":                 {},
+// string values are safe to report during a redacted schema probe, paired
+// with the per-path shape validator each value must satisfy.
+var safeEnumPaths = map[string]func(string) bool{
+	"category":                                isLowerKebab,
+	"action":                                  isLowerKebabDot,
+	"actor.type":                              isLowerKebab,
+	"context.origin":                          isKnownOrigin,
+	"diff.type":                               isLowerKebab,
+	"outcome.result":                          isLowerKebab,
+	"outcome.reason":                          isLowerKebab,
+	"targets[].type":                          isLowerKebab,
+	"targets[].vault.type":                    isShortUpperCode,
+	"targets[].vault.type_description":        isLowerKebabSlash,
+	"targets[].account.state":                 isShortUpperCode,
+	"targets[].account.state_description":     isLowerKebab,
+	"targets[].account.type":                  isShortUpperCode,
+	"targets[].account.type_description":      isLowerKebab,
+	"targets[].api_access_token.subject_type": isLowerKebab,
+	"targets[].sign_in.stage":                 isLowerKebab,
 }
 
 // SummarizeRedactedSchema inspects raw Events API v3 event JSON objects and
@@ -84,8 +98,11 @@ func SummarizeRedactedSchema(events []json.RawMessage) (RedactedSchemaSummary, e
 					continue
 				}
 				tType, _ := tm["type"].(string)
+				tType = strings.TrimSpace(tType)
 				if tType == "" {
 					tType = "<empty>"
+				} else {
+					tType = sanitizeEnum(isLowerKebab, tType)
 				}
 				if targetNestedSets[tType] == nil {
 					targetNestedSets[tType] = make(map[string]struct{})
@@ -94,12 +111,13 @@ func SummarizeRedactedSchema(events []json.RawMessage) (RedactedSchemaSummary, e
 					if k == "type" || k == "id" {
 						continue
 					}
+					sk := sanitizeFieldKey(k)
 					if nested, isObj := v.(map[string]any); isObj {
 						for nk := range nested {
-							targetNestedSets[tType][k+"."+nk] = struct{}{}
+							targetNestedSets[tType][sk+"."+sanitizeFieldKey(nk)] = struct{}{}
 						}
 					} else {
-						targetNestedSets[tType][k] = struct{}{}
+						targetNestedSets[tType][sk] = struct{}{}
 					}
 				}
 			}
@@ -147,9 +165,10 @@ func walkValue(
 	switch typed := val.(type) {
 	case map[string]any:
 		for k, child := range typed {
-			childPath := k
+			sk := sanitizeFieldKey(k)
+			childPath := sk
 			if path != "" {
-				childPath = path + "." + k
+				childPath = path + "." + sk
 			}
 			walkValue(childPath, child, typeSets, enumSets, seenInEvent, depth+1)
 		}
@@ -159,13 +178,68 @@ func walkValue(
 			walkValue(elemPath, elem, typeSets, enumSets, seenInEvent, depth+1)
 		}
 	case string:
-		if _, allowed := safeEnumPaths[path]; allowed {
-			cleaned := strings.TrimSpace(typed)
-			if cleaned != "" && len(cleaned) <= 64 {
-				addSet(enumSets, path, cleaned)
+		if validate, allowed := safeEnumPaths[path]; allowed {
+			if cleaned := strings.TrimSpace(typed); cleaned != "" {
+				addSet(enumSets, path, sanitizeEnum(validate, cleaned))
 			}
 		}
 	}
+}
+
+func sanitizeEnum(validate func(string) bool, value string) string {
+	if validate(value) {
+		return value
+	}
+	return unrecognisedValue
+}
+
+func sanitizeFieldKey(key string) string {
+	if isFieldKey(key) {
+		return key
+	}
+	return unrecognisedValue
+}
+
+func isLowerKebab(s string) bool      { return isLowerSeparated(s, "-") }
+func isLowerKebabDot(s string) bool   { return isLowerSeparated(s, ".-") }
+func isLowerKebabSlash(s string) bool { return isLowerSeparated(s, "-/") }
+func isFieldKey(s string) bool        { return isLowerSeparated(s, "_") }
+
+func isLowerSeparated(s, seps string) bool {
+	if len(s) == 0 || len(s) > maxEnumLen {
+		return false
+	}
+	prevSep := true
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 'a' && b <= 'z' {
+			prevSep = false
+			continue
+		}
+		if !prevSep && strings.IndexByte(seps, b) >= 0 {
+			prevSep = true
+			continue
+		}
+		return false
+	}
+	return !prevSep
+}
+
+func isShortUpperCode(s string) bool {
+	if len(s) < 1 || len(s) > 2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'A' || s[i] > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
+func isKnownOrigin(s string) bool {
+	_, ok := knownOrigins[s]
+	return ok
 }
 
 func jsonTypeName(v any) string {

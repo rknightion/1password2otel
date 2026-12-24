@@ -146,7 +146,7 @@ Reference manifests are maintained in the repository:
 - `1password2otel backfill --config <path> --since <RFC3339> --before <RFC3339>` - replay a bounded historical window using an ephemeral in-memory dedup set without modifying `checkpoint.json`.
 - `1password2otel --version` - print build version, commit, and build date.
 
-With `check --live --dump-redacted-schema`, `schema_summary.insert_time_order` describes the order of non-empty string timestamps in the single page inspected. It reports `ascending`, `descending`, `equal` or `mixed`. If fewer than two timestamps are present, it reports `insufficient_events`. Valid RFC 3339 timestamps are compared as instants, including fractional seconds and offsets. If either timestamp in a pair is malformed, that pair is compared as text.
+With `check --live --dump-redacted-schema`, `schema_summary.insert_time_order` describes the order of non-empty string timestamps in the single page inspected. It reports `ascending`, `descending`, `equal` or `mixed`. If fewer than two timestamps are present, it reports `insufficient_events`. Valid RFC 3339 timestamps are compared as instants, including fractional seconds and offsets. If either timestamp in a pair is malformed, that pair is compared as text. Values in `observed_enums`, target types and field key names that do not match the expected structural shape are reported as `<unrecognised>`.
 
 Backfill selects events by `insert_time`, including `--since` and excluding `--before`. If you relied on an event exactly at `--before` being included, use a later `--before` to include it. For adjacent windows, use the first window's `--before` as the next window's `--since`.
 
