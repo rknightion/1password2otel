@@ -1,5 +1,12 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "automerge": false,
+  "lockFileMaintenance": {
+    "automerge": false
+  },
+  "vulnerabilityAlerts": {
+    "automerge": false
+  },
   "postUpdateOptions": ["gomodTidy"],
   "customManagers": [
     {
@@ -26,6 +33,11 @@
       "groupName": "OpenTelemetry",
       "automerge": false,
       "rebaseWhen": "conflicted"
+    },
+    {
+      "description": "Pause Renovate automerge while backlog maintenance is in progress",
+      "matchPackageNames": ["*"],
+      "automerge": false
     }
   ]
 }
