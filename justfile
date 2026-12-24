@@ -2,6 +2,13 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 import 'semconv.just'
 
+tools_dir := justfile_directory() + "/.tools"
+
+# Keep this aligned with .github/workflows/ci.yml.
+# renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
+golangci_lint_version := "v2.16.0"
+golangci_lint_dir := tools_dir + "/golangci-lint-" + golangci_lint_version
+
 # Keep this aligned with the vulnerability job in .github/workflows/ci.yml.
 # renovate: datasource=go depName=golang.org/x/vuln
 govulncheck_version := "v1.11.0"
@@ -14,9 +21,23 @@ default:
     @just --list </dev/null
 
 # Install pinned tools and download Go dependencies.
-setup:
+setup: _install-golangci-lint
     go mod download
     uv sync --locked
+
+# Install the pinned golangci-lint binary when PATH does not already provide the exact version.
+[private]
+_install-golangci-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if command -v golangci-lint >/dev/null 2>&1; then
+        ver="$(golangci-lint version --short 2>/dev/null || true)"
+        if [ "v${ver#v}" = "{{ golangci_lint_version }}" ]; then
+            exit 0
+        fi
+    fi
+    mkdir -p "{{ golangci_lint_dir }}"
+    test -x "{{ golangci_lint_dir }}/golangci-lint" || GOBIN="{{ golangci_lint_dir }}" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{ golangci_lint_version }}"
 
 # Format Go files, Python files, and this justfile in place.
 [group('dev')]
@@ -41,15 +62,34 @@ go-fmt-check:
 python-fmt-check:
     uv run --locked ruff format --check
 
-# Check Go packages with go vet and Python files with Ruff.
+# Check Go packages with go vet and golangci-lint, and Python files with Ruff.
 [group('check')]
 [no-exit-message]
 lint: go-lint python-lint
 
 [no-exit-message]
 [private]
-go-lint:
-    pkgs=(); while IFS= read -r dir; do pkgs+=("$dir"); done < <(find . -name '*.go' -not -path './.tools/*' -not -path './codex/*' -not -path './vendor/*' -exec dirname {} + | sort -u); [ ${#pkgs[@]} -eq 0 ] || go vet "${pkgs[@]}"
+go-lint: _install-golangci-lint
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pkgs=()
+    while IFS= read -r dir; do
+        pkgs+=("$dir")
+    done < <(find . -name '*.go' -not -path './.tools/*' -not -path './codex/*' -not -path './vendor/*' -exec dirname {} + | sort -u)
+    if [ ${#pkgs[@]} -ne 0 ]; then
+        go vet "${pkgs[@]}"
+    fi
+    linter=""
+    if command -v golangci-lint >/dev/null 2>&1; then
+        ver="$(golangci-lint version --short 2>/dev/null || true)"
+        if [ "v${ver#v}" = "{{ golangci_lint_version }}" ]; then
+            linter="golangci-lint"
+        fi
+    fi
+    if [ -z "$linter" ]; then
+        linter="{{ golangci_lint_dir }}/golangci-lint"
+    fi
+    "$linter" run ./...
 
 [no-exit-message]
 [private]
@@ -155,10 +195,10 @@ alerts-check:
 alerts-ci:
     docker run --rm --entrypoint /bin/promtool -v "{{ justfile_directory() }}/alerts:/alerts:ro" -w /alerts prom/prometheus:{{ promtool_version }} test rules rules/1password2otel_test.yaml
 
-# Remove build output.
+# Remove build output and downloaded tools.
 [group('build')]
 clean:
-    rm -rf bin dist
+    rm -rf bin dist "{{ tools_dir }}"
 
 # Run the Go slice of the gate, also run by hosted CI.
 [group('check')]

@@ -52,6 +52,11 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.60.0"
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          install-only: true
+          skip-save-cache: ${{ github.event_name == 'pull_request' }}
       - name: Check justfile dump
         run: just --dump --dump-format json > /dev/null </dev/null
       - name: Run Go checks
