@@ -443,16 +443,19 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 
 	res, err := p.sink.ExportBatch(ctx, admitted)
 
-	// Keep emission accounting separate from checkpoint membership.
-	for _, rec := range res.Accepted {
-		p.metrics.RecordEventEmitted(ctx, rec.Category, rec.ActionGroup, rec.ActorType, rec.Outcome)
-		if rec.IsAutomationUse {
-			p.metrics.RecordAutomationUsage(ctx, rec.VaultAlias, rec.PrincipalAlias, rec.ActionGroup)
+	// Record per-record metrics for both fully and partially acknowledged batches:
+	// OTLP PartialSuccess reports only a rejected count without record identities,
+	// so every record in a partial batch is counted rather than guessing a prefix.
+	for _, batch := range [][]*events.LogRecord{res.Accepted, res.PartialBatches} {
+		for _, rec := range batch {
+			p.metrics.RecordEventEmitted(ctx, rec.Category, rec.ActionGroup, rec.ActorType, rec.Outcome)
+			if rec.IsAutomationUse {
+				p.metrics.RecordAutomationUsage(ctx, rec.VaultAlias, rec.PrincipalAlias, rec.ActionGroup)
+			}
+			p.metrics.RecordEventLags(ctx, rec.ObservedTime, rec.InsertTime, rec.CreateTime, rec.HasInsertTime, rec.HasCreateTime)
 		}
-		p.metrics.RecordEventLags(ctx, rec.ObservedTime, rec.InsertTime, rec.CreateTime, rec.HasInsertTime, rec.HasCreateTime)
 	}
-	// A partial acknowledgement is terminal for that request only. Record is
-	// idempotent for IDs also present in Accepted.
+	// A partial acknowledgement is terminal for that request only.
 	for _, batch := range [][]*events.LogRecord{res.Accepted, res.PoisonDropped, res.PartialBatches} {
 		for _, rec := range batch {
 			if rec.EventID != "" {
@@ -552,7 +555,7 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time) (Backfil
 
 			if len(admitted) > 0 {
 				expRes, expErr := p.sink.ExportBatch(ctx, admitted)
-				summary.Emitted += len(expRes.Accepted)
+				summary.Emitted += expRes.AcceptedCount()
 				summary.Dropped += len(expRes.PoisonDropped) + int(expRes.PartialRejected)
 				if expErr != nil {
 					return summary, expErr

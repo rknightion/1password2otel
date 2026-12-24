@@ -25,7 +25,7 @@ Every audit event is exported as an OTLP `LogRecord` with `event_name="onepasswo
 
 If OTLP export fails, the poller leaves the scan watermark in place and retries unfinished records on a later poll. It saves deduplication entries for event IDs in completed requests, including partially acknowledged requests and permanently rejected records, so those records are not retried on the overlap scan. Records in requests that did not complete remain eligible for retry.
 
-An OTLP partial success reports the number rejected, but not their identities. The poller logs a warning, counts the rejected records as dropped and does not retry any record in that request. HTTP `400` and `413` responses cause the poller to split a batch until it isolates and drops a rejected record. To recover dropped events, correct the backend problem and use [backfill](configuration.md#cli-reference); backfill can also send events the backend already accepted.
+An OTLP partial success reports the number rejected, but not their identities. The poller logs a warning, counts the rejected records in `onepassword2otel.export.dropped`, records per-record emission, automation usage, and lag metrics for every record in that request so privilege changes are not missed, and does not retry any record in that request. HTTP `400` and `413` responses cause the poller to split a batch until it isolates and drops a rejected record. To recover dropped events, correct the backend problem and use [backfill](configuration.md#cli-reference); backfill can also send events the backend already accepted.
 
 ## Dashboard overview
 

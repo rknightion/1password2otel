@@ -95,8 +95,8 @@ func TestLogExporterPartialSuccessDoesNotBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportBatch unexpected error on partial success: %v", err)
 	}
-	if res.PartialRejected != 1 || len(res.Accepted) != 2 {
-		t.Fatalf("res = %+v, want PartialRejected=1 Accepted=2", res)
+	if res.PartialRejected != 1 || len(res.Accepted) != 0 || len(res.PartialBatches) != 3 || res.AcceptedCount() != 2 {
+		t.Fatalf("res = %+v, want PartialRejected=1 Accepted=0 PartialBatches=3 AcceptedCount=2", res)
 	}
 }
 

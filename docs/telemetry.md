@@ -26,7 +26,7 @@ closed enum or a configured low-cardinality alias (capped at 32 entries).
 | `onepassword2otel.checkpoint.timestamp` | gauge | `s` | `region` | Unix epoch timestamp of last_event_insert_time (activity recency, not pipeline health). |
 | `onepassword2otel.event.client_sync_lag` | histogram | `s` |  | Upstream client sync delay (server insert_time minus event create_time) in seconds. |
 | `onepassword2otel.event.ingest_lag` | histogram | `s` |  | Poller ingestion lag (observed_time minus server insert_time) in seconds. |
-| `onepassword2otel.events.emitted` | counter | `{event}` | `action_group`, `actor_type`, `category`, `outcome` | Audit events emitted and acknowledged by the OTLP log backend. |
+| `onepassword2otel.events.emitted` | counter | `{event}` | `action_group`, `actor_type`, `category`, `outcome` | Audit events in fully or partially acknowledged OTLP log requests (on partial rejection, every record in the request counts as emitted). |
 | `onepassword2otel.events.excluded` | counter | `{event}` | `category`, `reason` | Deduplicated upstream events dropped by scope or noise filters, by reason and category. |
 | `onepassword2otel.events.fetched` | counter | `{event}` | `category` | Deduplicated raw upstream audit events fetched by bounded category. |
 | `onepassword2otel.export.dropped` | counter | `{record}` | `reason`, `signal` | Records dropped permanently due to OTLP partial rejection or HTTP 400/413 poison isolation. |

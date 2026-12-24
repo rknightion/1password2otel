@@ -102,7 +102,7 @@ groups:
     type: metric
     metric_name: onepassword2otel.events.emitted
     stability: development
-    brief: "Audit events emitted and acknowledged by the OTLP log backend."
+    brief: "Audit events in fully or partially acknowledged OTLP log requests (on partial rejection, every record in the request counts as emitted)."
     instrument: counter
     unit: "{event}"
     attributes:
