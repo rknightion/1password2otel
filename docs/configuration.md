@@ -81,8 +81,7 @@ Standard OpenTelemetry environment variables are honoured when the corresponding
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` -> per-signal overrides
 - `OTEL_EXPORTER_OTLP_HEADERS` -> merged under `otlp.headers`
 - `OTEL_RESOURCE_ATTRIBUTES` -> attached to OTLP Resources (`service.version` is always stripped from the Metrics Resource and pinned to the binary version on the Logs Resource)
-
-`OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY` and their `OTEL_EXPORTER_OTLP_METRICS_` variants apply to metrics export only. Log export uses the system trust store (or `SSL_CERT_FILE`) and sends no client certificate.
+- `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY` (and their `OTEL_EXPORTER_OTLP_LOGS_` and `OTEL_EXPORTER_OTLP_METRICS_` per-signal overrides) -> custom CA bundle and mTLS client keypair for OTLP export; when unset, export uses the system trust store (or `SSL_CERT_FILE`). For log export, half-set client keypairs and unreadable or invalid certificate files fail startup.
 
 ## Scope and privacy modes
 

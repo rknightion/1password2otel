@@ -3,9 +3,19 @@ package otlp
 import (
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -287,5 +297,145 @@ func TestLogExporterMalformed2xxPreservesEarlierChunks(t *testing.T) {
 	counts := collectLogExportRequests(t, reader)
 	if counts["ok"] != 1 || counts["error"] != 1 {
 		t.Fatalf("export.requests logs counts = %v, want ok=1 error=1", counts)
+	}
+}
+
+func writeTestClientKeyPair(t *testing.T, dir, prefix string) (certPath, keyPath string, cert *x509.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "synthetic-" + prefix},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err = x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath = filepath.Join(dir, prefix+".crt")
+	keyPath = filepath.Join(dir, prefix+".key")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath, cert
+}
+
+func TestLogExporterUsesTLSEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile, clientCert := writeTestClientKeyPair(t, dir, "client")
+
+	var hits atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = decodeOTLPRequest(t, r)
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	pool := x509.NewCertPool()
+	pool.AddCert(clientCert)
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	defer srv.Close()
+
+	caFile := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", certFile) // overridden by _LOGS_
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", caFile)
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE", certFile)
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY", keyFile)
+
+	exp, err := NewLogExporter(LogExporterConfig{
+		Endpoint:   srv.URL + "/v1/logs",
+		MaxRetries: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewLogExporter: %v", err)
+	}
+	res, err := exp.ExportBatch(context.Background(), []*events.LogRecord{makeRecord("TLS1")})
+	if err != nil {
+		t.Fatalf("ExportBatch: %v", err)
+	}
+	if len(res.Accepted) != 1 || hits.Load() != 1 {
+		t.Fatalf("accepted=%d hits=%d, want 1/1", len(res.Accepted), hits.Load())
+	}
+}
+
+func TestLogExporterTLSEnvPreservesRedirectBlockingAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile, clientCert := writeTestClientKeyPair(t, dir, "client")
+
+	var targetHits atomic.Int64
+	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	pool := x509.NewCertPool()
+	pool.AddCert(clientCert)
+	target.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS12}
+	target.StartTLS()
+	defer target.Close()
+
+	caFile := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: target.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	redir := httptest.NewUnstartedServer(http.RedirectHandler(target.URL+"/v1/logs", http.StatusTemporaryRedirect))
+	redir.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS12}
+	redir.StartTLS()
+	defer redir.Close()
+
+	// Trust both redir and target server certs so the only reason target is
+	// unreached is redirect blocking.
+	bothCA := filepath.Join(dir, "both-ca.crt")
+	combined := append(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: target.Certificate().Raw}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: redir.Certificate().Raw})...,
+	)
+	if err := os.WriteFile(bothCA, combined, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", bothCA)
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE", certFile)
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY", keyFile)
+
+	exp, err := NewLogExporter(LogExporterConfig{
+		Endpoint:   redir.URL + "/v1/logs",
+		MaxRetries: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewLogExporter: %v", err)
+	}
+	if _, err := exp.ExportBatch(context.Background(), []*events.LogRecord{makeRecord("R1")}); err == nil {
+		t.Fatal("ExportBatch succeeded through redirect")
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("redirect target received %d hits, want 0", targetHits.Load())
+	}
+
+	// Half-set pair must fail NewLogExporter at startup.
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY", "")
+	if _, err := NewLogExporter(LogExporterConfig{Endpoint: target.URL + "/v1/logs"}); err == nil {
+		t.Fatal("NewLogExporter succeeded with half-set client cert/key")
 	}
 }
