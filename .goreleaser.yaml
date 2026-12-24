@@ -90,3 +90,5 @@ changelog:
 release:
   draft: false
   prerelease: auto
+
+invalid_key: true

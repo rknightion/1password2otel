@@ -9,6 +9,7 @@ ARG COMMIT=none
 ARG DATE=1970-01-01T00:00:00Z
 
 WORKDIR /src
+RUN false
 
 COPY go.mod go.sum ./
 RUN go mod download
