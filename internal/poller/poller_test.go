@@ -1,10 +1,12 @@
 package poller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -589,5 +591,75 @@ func TestPollerBackfillPartialAckCountsAcceptedRecords(t *testing.T) {
 	}
 	if summary.Fetched != 4 || summary.Emitted != 2 || summary.Dropped != 2 {
 		t.Fatalf("BackfillSummary = %+v, want Fetched=4 Emitted=2 Dropped=2", summary)
+	}
+}
+
+func TestPollerBackfillLogsAndCountsDecodeErrors(t *testing.T) {
+	since := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	before := since.Add(2 * time.Minute)
+	page := []json.RawMessage{
+		json.RawMessage(`"SYNTHETIC_PAYLOAD_CANARY"`),
+		rawEventJSON("E1", since.Add(10*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		json.RawMessage(`{"id":12345,"actor":{"name":"SYNTHETIC_ACTOR_CANARY"}}`),
+	}
+	client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+		return onepassword.ListAuditEventsResponse{Results: page, ServerTime: before}, nil
+	}}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	sink := &stubLogSink{}
+	p, err := New(Config{CatchupSliceDuration: 10 * time.Minute, Logger: logger}, client,
+		events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), nil, sink, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := p.Backfill(t.Context(), since, before)
+	if err != nil {
+		t.Fatalf("Backfill unexpected error: %v", err)
+	}
+	if len(sink.records) != 1 || sink.records[0].EventID != "E1" {
+		t.Fatalf("emitted records = %+v, want [E1]", sink.records)
+	}
+
+	rawSummary, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatalf("marshal summary: %v", err)
+	}
+	var got map[string]int
+	if err := json.Unmarshal(rawSummary, &got); err != nil {
+		t.Fatalf("unmarshal summary: %v", err)
+	}
+	if got["DecodeErrors"] != 2 {
+		t.Fatalf("backfill summary DecodeErrors = %d (summary=%s), want 2", got["DecodeErrors"], rawSummary)
+	}
+	if got["Slices"] != 1 || got["Fetched"] != 1 || got["Emitted"] != 1 {
+		t.Fatalf("backfill summary = %s, want Slices=1 Fetched=1 Emitted=1", rawSummary)
+	}
+
+	logs := logBuf.String()
+	if strings.Contains(logs, "SYNTHETIC_PAYLOAD_CANARY") || strings.Contains(logs, "SYNTHETIC_ACTOR_CANARY") {
+		t.Fatalf("backfill warning leaked raw payload canary: %s", logs)
+	}
+	var warnCount int
+	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("unmarshal log line %q: %v", line, err)
+		}
+		if entry.Level == "WARN" && entry.Msg == "failed to decode upstream audit event; skipping malformed record" && entry.Error != "" {
+			warnCount++
+		}
+	}
+	if warnCount != 2 {
+		t.Fatalf("decode warning count = %d (logs=%s), want 2", warnCount, logs)
 	}
 }
