@@ -47,4 +47,4 @@ Keep 1Password wire types and HTTP transport isolated inside `internal/onepasswo
 
 ## Task interface
 
-Run `just check` before submitting a change (with stdin from `/dev/null`). Keep formatting and module tidiness current as packages are added.
+Run `just check` before submitting a change (with stdin from `/dev/null`). Hosted CI runs the split gates `just go-check` (Go formatting, `go vet`, build, race tests, CLI smoke, and module tidiness) and `just python-check` (Python formatting, lint, type checks, pytest, and Grafana dashboard checks) so Python checks run once. Keep formatting and module tidiness current as packages are added.

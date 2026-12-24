@@ -103,12 +103,16 @@ build-static: build-linux-amd64 build-linux-arm64
 python-test:
     uv run --locked python -B -m pytest
 
+[no-exit-message]
+[private]
+go-test: build test-race
+    ./bin/1password2otel --version | grep -Ex '1password2otel .+'
+    ./bin/1password2otel --help
+
 # Run race-enabled Go tests, exercise the CLI, and run Python tests.
 [group('check')]
 [no-exit-message]
-test: build test-race python-test
-    ./bin/1password2otel --version | grep -Ex '1password2otel .+'
-    ./bin/1password2otel --help
+test: go-test python-test
 
 # Run Go tests with the race detector.
 [group('check')]
@@ -156,8 +160,14 @@ alerts-ci:
 clean:
     rm -rf bin dist
 
+# Run the Go slice of the gate, also run by hosted CI.
+[group('check')]
+[no-exit-message]
+go-check: go-fmt-check go-lint go-test mod-verify
+
 # Run the Python slice of the gate, also run by hosted CI.
 [group('check')]
+[no-exit-message]
 python-check: python-fmt-check python-lint typecheck python-test grafana-check
 
 # Run the local gate.

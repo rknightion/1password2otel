@@ -52,14 +52,10 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.60.0"
-      - uses: rknightion/.github/.github/actions/setup-uv@296391240ac63a6a9b2d9a1682ff0fe0d96e04f6 # v1.65.0
-      - name: Install zsh for macOS export tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
-      - run: uv sync --locked </dev/null
       - name: Check justfile dump
         run: just --dump --dump-format json > /dev/null </dev/null
-      - name: Run local gate
-        run: just check </dev/null
+      - name: Run Go checks
+        run: just go-check </dev/null
       - name: Test alert rules
         run: just alerts-ci </dev/null
 
@@ -173,13 +169,64 @@ jobs:
       - name: Verify Weaver semconv artifacts
         run: just semconv-check </dev/null
 
+  goreleaser-snapshot:
+    name: goreleaser build (snapshot)
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "v2.20.7"
+          install-only: "true"
+      - name: Check GoReleaser configuration
+        run: goreleaser check
+      - name: Build GoReleaser snapshot
+        run: goreleaser release --snapshot --clean --skip=publish,sign,sbom,docker
+
+  docker-build:
+    name: docker image build
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          push: false
+          tags: 1password2otel:ci
+          build-args: |
+            VERSION=ci-${{ github.sha }}
+            COMMIT=${{ github.sha }}
+            DATE=${{ github.event.head_commit.timestamp || github.event.repository.updated_at }}
+
   ci-success:
     name: ci-success
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
     permissions: {}
-    needs: [changes, build-test, python-check, semconv-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
+    needs: [changes, build-test, python-check, semconv-check, goreleaser-snapshot, docker-build, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
     steps:
       - name: Require each gate or its explicit skip
         env:
@@ -188,6 +235,8 @@ jobs:
           BUILD_TEST: ${{ needs.build-test.result }}
           PYTHON_CHECK: ${{ needs.python-check.result }}
           SEMCONV_CHECK: ${{ needs.semconv-check.result }}
+          GORELEASER_SNAPSHOT: ${{ needs.goreleaser-snapshot.result }}
+          DOCKER_BUILD: ${{ needs.docker-build.result }}
           LINT: ${{ needs.lint.result }}
           GOVULNCHECK: ${{ needs.govulncheck.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
@@ -217,6 +266,8 @@ jobs:
           require_result build-test "$BUILD_TEST" "$build_expected"
           require_result python-check "$PYTHON_CHECK" success
           require_result semconv-check "$SEMCONV_CHECK" "$build_expected"
+          require_result goreleaser-snapshot "$GORELEASER_SNAPSHOT" "$build_expected"
+          require_result docker-build "$DOCKER_BUILD" "$build_expected"
           require_result lint "$LINT" success
           require_result govulncheck "$GOVULNCHECK" success
           require_result privacy-sweep "$PRIVACY_SWEEP" "$pr_expected"
