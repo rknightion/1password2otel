@@ -21,6 +21,28 @@ Every audit event is exported as an OTLP `LogRecord` with `event_name="onepasswo
 | Full SIEM and control-plane detail | `onepassword.actor.{name,email}`, `onepassword.account.{id,name}`, `onepassword.client.version`, `onepassword.os.version`, `onepassword.device.{id,model,name}`, `onepassword.location.{ip_address,city,region_code,latitude,longitude}`, `onepassword.session.{id,login_time}`, `onepassword.user_agent`, `onepassword.target.{name,email,device_model}`, `onepassword.delegated_session.{id,root_session_id,new_device_id}`, `onepassword.diff.{old,new}` | `privacy.strip_pii: false` (default) |
 | Optional catalog enrichment | `onepassword.vault.name`, `onepassword.item.title`, `onepassword.item.category`, `onepassword.item.tags` | `enrichment.mode: catalog_file` or `sdk` on in-scope vaults. Personal and Employee events require [explicit opt-in](configuration.md#personal-and-employee-items) and omit the catalog vault name (only known `onepassword.item.category` values when `privacy.strip_pii: true`) |
 
+### Standard OpenTelemetry SIEM attributes
+
+Alongside `onepassword.*`, every OTLP log record emits standard OpenTelemetry Semantic Conventions (`v1.43.0`) attributes by default so cross-source SIEM queries work without custom collector transforms. Standard attributes are appended after `onepassword.*` inside the same `61440`-byte and `100`-entry structured metadata caps, and are never added as metric labels.
+
+| Standard attribute | 1Password source | Actor scope | Emitted when |
+| --- | --- | --- | --- |
+| `user.id` | `actor.id` | Human actors only (`actor.type == "user"`) | `privacy.strip_pii: false` and `privacy.actor_id_mode: raw` |
+| `user.hash` | Keyed HMAC-SHA256 of `actor.id` (`h1:<32-hex>`) | Human actors only (`actor.type == "user"`) | `privacy.actor_id_mode: hmac` or `privacy.emit_actor_hmac: true` (with an HMAC key; safe in both `strip_pii` modes) |
+| `user.full_name` | `actor.name` | Human actors only (`actor.type == "user"`) | `privacy.strip_pii: false` |
+| `user.email` | `actor.email` | Human actors only (`actor.type == "user"`) | `privacy.strip_pii: false` |
+| `client.address` | `context.location.ip_address` | Any actor where present | `privacy.strip_pii: false` |
+| `user_agent.original` | `context.user_agent` (tokens redacted) | Any actor where present | `privacy.strip_pii: false` |
+| `os.name` | `context.os.name` | Any actor where present | Always (both `strip_pii` modes) |
+| `os.version` | `context.os.version` | Any actor where present | `privacy.strip_pii: false` |
+| `session.id` | `context.session.id` | Any actor where present | `privacy.strip_pii: false` |
+
+- `user.*` attributes are never emitted for `service-account`, `oauth-app`, `system`, or unknown actors.
+- `actor.name` maps to `user.full_name` rather than `user.name` because 1Password carries the person's display name rather than a short login username.
+- When `privacy.strip_pii: true`, none of the PII-bearing standard attributes (`user.id`, `user.full_name`, `user.email`, `client.address`, `user_agent.original`, `os.version`, `session.id`) are emitted; only non-PII `os.name` and (when HMAC is configured for a human actor) `user.hash` remain.
+- When `privacy.actor_id_mode` is `hmac` or `omit`, `user.id` is omitted so no raw actor identifier appears in `user.*`.
+- Numeric geolocation attributes (`geo.location.lat`, `geo.location.lon`) and opt-in `device.id` are not emitted as standard attributes; coarse location and device fields remain under `onepassword.*`.
+
 ## Export recovery
 
 If OTLP export fails, the poller leaves the scan watermark in place and retries unfinished records on a later poll. It saves deduplication entries for event IDs in completed requests, including partially acknowledged requests and permanently rejected records, so those records are not retried on the overlap scan. Records in requests that did not complete remain eligible for retry.

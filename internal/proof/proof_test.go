@@ -360,6 +360,25 @@ admin:
 	if len(receivedLogs) != 1 {
 		t.Fatalf("receivedLogs = %d, want exactly 1 (EVT_ALLOWED_SHARED)", len(receivedLogs))
 	}
+	recAttrs := make(map[string]string, len(receivedLogs[0].Attributes))
+	for _, kv := range receivedLogs[0].Attributes {
+		recAttrs[kv.GetKey()] = kv.GetValue().GetStringValue()
+	}
+	if !strings.HasPrefix(recAttrs["user.hash"], "h1:") || len(recAttrs["user.hash"]) != 35 {
+		t.Fatalf("strip_pii + actor_id_mode=hmac should emit anonymized user.hash, got %q", recAttrs["user.hash"])
+	}
+	if recAttrs["os.name"] != "Linux" {
+		t.Fatalf("strip_pii should retain non-PII os.name, got %q", recAttrs["os.name"])
+	}
+	for _, forbidden := range []string{
+		"user.id", "user.full_name", "user.email",
+		"client.address", "user_agent.original", "os.version", "session.id",
+		"geo.location.lat", "geo.location.lon",
+	} {
+		if val, exists := recAttrs[forbidden]; exists {
+			t.Errorf("strip_pii emitted forbidden standard attribute %s=%q", forbidden, val)
+		}
+	}
 	if logsResourceVersion != "v0.1.0-proof" {
 		t.Fatalf("Logs Resource service.version = %q, want v0.1.0-proof", logsResourceVersion)
 	}
@@ -780,4 +799,343 @@ admin:
 			t.Fatalf("catalog enrichment string %q leaked into OTLP metrics payload", s)
 		}
 	}
+}
+
+func TestCompiledBinaryStandardOTelSIEMAttributesAndPrivacyCanaries(t *testing.T) {
+	bin := buildBinary(t)
+
+	runScenario := func(t *testing.T, stripPII bool, actorIDMode string, useHMACKey bool) (map[string]map[string]string, [][]byte, [][]byte, []byte, string) {
+		t.Helper()
+		dir := t.TempDir()
+		stateDir := filepath.Join(dir, "state")
+
+		cidPath := filepath.Join(dir, "cid")
+		csecPath := filepath.Join(dir, "csec")
+		hmacPath := filepath.Join(dir, "hmac")
+		writeFile(t, cidPath, []byte("CID_SIEM_PROOF_12345678901"))
+		writeFile(t, csecPath, []byte("CSEC_SIEM_PROOF"))
+		if useHMACKey {
+			writeFile(t, hmacPath, bytes.Repeat([]byte{0x61}, 32))
+		}
+
+		now := time.Now().UTC()
+		ts := now.Add(-15 * time.Second).Format(time.RFC3339Nano)
+		opSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/oauth/token":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"access_token":"op_o_c_SIEM_TOK","token_type":"Bearer","expires_in":900,"scope":"audit-events.view"}`))
+			case "/v3/accounts/-/audit-events":
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Date", now.Format(http.TimeFormat))
+				w.Header().Set("RateLimit-Limit", "600")
+				w.Header().Set("RateLimit-Remaining", "599")
+				_, _ = fmt.Fprintf(w, `{"results":[
+					{
+						"id":"EVT_SIEM_HUMAN",
+						"create_time":%q,"insert_time":%q,
+						"category":"vault-item-usage","action":"vault-item.fill",
+						"actor":{"type":"user","id":"HUMAN_ID_CANARY_SIEM","name":"CANARY_SIEM_FULLNAME","email":"canary.siem@example.com"},
+						"context":{
+							"origin":"1Password Browser",
+							"client":{"name":"1Password Extension","version":"8.10.0"},
+							"os":{"name":"macOS","version":"15.2"},
+							"device":{"id":"DEV_SIEM_1","name":"CANARY_SIEM_DEVICE"},
+							"location":{"ip_address":"198.51.100.88","city":"CANARY_SIEM_CITY","region_code":"ENG","latitude":51.5,"longitude":-0.1},
+							"session":{"id":"CANARY_SIEM_SESS"},
+							"user_agent":"CANARY_SIEM_UA/1.0"
+						},
+						"targets":[
+							{"type":"vault","id":"VLT_SIEM_1","vault":{"id":"VLT_SIEM_1","type":"U","type_description":"user-created"}},
+							{"type":"vault-item","id":"ITEM_SIEM_1","vault_item":{"id":"ITEM_SIEM_1","version":1}}
+						],
+						"outcome":{"result":"success"}
+					},
+					{
+						"id":"EVT_SIEM_SA",
+						"create_time":%q,"insert_time":%q,
+						"category":"vault-item-usage","action":"vault-item.fetch",
+						"actor":{"type":"service-account","id":"SA_ID_SIEM_1","name":"Host Automation SA","email":"sa.siem@example.com"},
+						"context":{
+							"origin":"1Password CLI",
+							"os":{"name":"Linux","version":"6.12"},
+							"location":{"ip_address":"203.0.113.55"},
+							"session":{"id":"SESS_SA_SIEM"},
+							"user_agent":"op/2.30.0"
+						},
+						"targets":[{"type":"vault","id":"VLT_SIEM_1","vault":{"id":"VLT_SIEM_1","type":"U"}}],
+						"outcome":{"result":"success"}
+					},
+					{
+						"id":"EVT_SIEM_APP",
+						"create_time":%q,"insert_time":%q,
+						"category":"oauth-app","action":"oauth-app.update",
+						"actor":{"type":"oauth-app","id":"OTHER_OAUTH_APP_1"},
+						"context":{
+							"origin":"API",
+							"location":{"ip_address":"192.0.2.99"}
+						},
+						"outcome":{"result":"success"}
+					}
+				],"next_page_token":""}`, ts, ts, ts, ts, ts, ts)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer opSrv.Close()
+
+		var (
+			mu         sync.Mutex
+			delivered  []*logspb.LogRecord
+			rawLogs    [][]byte
+			rawMetrics [][]byte
+			logReady   = make(chan struct{}, 1)
+			metricDone = make(chan struct{}, 1)
+		)
+		otlpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw := readMaybeGzip(t, r)
+			switch r.URL.Path {
+			case "/v1/logs":
+				var req collectorlogspb.ExportLogsServiceRequest
+				if err := proto.Unmarshal(raw, &req); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				rawLogs = append(rawLogs, raw)
+				for _, rl := range req.ResourceLogs {
+					for _, sl := range rl.ScopeLogs {
+						delivered = append(delivered, sl.LogRecords...)
+					}
+				}
+				if len(delivered) >= 3 {
+					select {
+					case logReady <- struct{}{}:
+					default:
+					}
+				}
+				mu.Unlock()
+			case "/v1/metrics":
+				mu.Lock()
+				rawMetrics = append(rawMetrics, raw)
+				mu.Unlock()
+				select {
+				case metricDone <- struct{}{}:
+				default:
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer otlpSrv.Close()
+
+		var hmacLine string
+		if useHMACKey {
+			hmacLine = fmt.Sprintf("  hmac_key_file: %s\n", hmacPath)
+		}
+		cfgPath := filepath.Join(dir, "config.yaml")
+		cfgYAML := fmt.Sprintf(`
+onepassword:
+  region: eu
+  base_url: %s
+  oauth:
+    client_id_file: %s
+    client_secret_file: %s
+polling:
+  interval: 5s
+  initial_lookback: 5m
+scope:
+  mode: tenant
+privacy:
+  strip_pii: %t
+  actor_id_mode: %s
+%sstate:
+  directory: %s
+otlp:
+  endpoint: %s
+  metrics_interval: 5s
+admin:
+  listen: %s
+`, opSrv.URL, cidPath, csecPath, stripPII, actorIDMode, hmacLine, stateDir, otlpSrv.URL, freeLoopbackAddr(t))
+		writeFile(t, cfgPath, []byte(cfgYAML))
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		proc := exec.CommandContext(ctx, bin, "--config", cfgPath)
+		var stderr bytes.Buffer
+		proc.Stderr = &stderr
+		if err := proc.Start(); err != nil {
+			t.Fatalf("start binary: %v", err)
+		}
+
+		select {
+		case <-logReady:
+		case <-ctx.Done():
+			_ = proc.Process.Kill()
+			t.Fatalf("timed out waiting for logs; stderr:\n%s", stderr.String())
+		}
+
+		_ = proc.Process.Signal(syscall.SIGTERM)
+		if err := proc.Wait(); err != nil {
+			t.Fatalf("binary exit on SIGTERM: %v\nstderr:\n%s", err, stderr.String())
+		}
+
+		select {
+		case <-metricDone:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("did not receive metrics flush on shutdown")
+		}
+
+		ckptBytes, err := os.ReadFile(filepath.Join(stateDir, "checkpoint.json"))
+		if err != nil {
+			t.Fatalf("read checkpoint.json: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		byID := make(map[string]map[string]string, len(delivered))
+		for _, rec := range delivered {
+			m := make(map[string]string, len(rec.Attributes))
+			for _, kv := range rec.Attributes {
+				m[kv.GetKey()] = kv.GetValue().GetStringValue()
+			}
+			byID[m["onepassword.event.id"]] = m
+		}
+		return byID, rawLogs, rawMetrics, ckptBytes, stderr.String()
+	}
+
+	t.Run("default full mode emits OTel SIEM attributes beside onepassword.*", func(t *testing.T) {
+		byID, _, rawMetrics, _, _ := runScenario(t, false, "raw", false)
+
+		human := byID["EVT_SIEM_HUMAN"]
+		wantHuman := map[string]string{
+			"onepassword.actor.id": "HUMAN_ID_CANARY_SIEM",
+			"user.id":              "HUMAN_ID_CANARY_SIEM",
+			"user.full_name":       "CANARY_SIEM_FULLNAME",
+			"user.email":           "canary.siem@example.com",
+			"client.address":       "198.51.100.88",
+			"user_agent.original":  "CANARY_SIEM_UA/1.0",
+			"os.name":              "macOS",
+			"os.version":           "15.2",
+			"session.id":           "CANARY_SIEM_SESS",
+		}
+		for k, want := range wantHuman {
+			if got := human[k]; got != want {
+				t.Errorf("EVT_SIEM_HUMAN[%s] = %q, want %q", k, got, want)
+			}
+		}
+		for _, forbidden := range []string{"user.hash", "user.name", "geo.location.lat", "geo.location.lon", "device.id"} {
+			if got, ok := human[forbidden]; ok {
+				t.Errorf("EVT_SIEM_HUMAN emitted forbidden %s=%q", forbidden, got)
+			}
+		}
+
+		// Service account and OAuth app must NEVER carry any user.* attribute.
+		for _, id := range []string{"EVT_SIEM_SA", "EVT_SIEM_APP"} {
+			for k, v := range byID[id] {
+				if strings.HasPrefix(k, "user.") {
+					t.Errorf("%s emitted forbidden human user attribute %s=%q", id, k, v)
+				}
+			}
+		}
+		if byID["EVT_SIEM_SA"]["client.address"] != "203.0.113.55" || byID["EVT_SIEM_SA"]["user_agent.original"] != "op/2.30.0" {
+			t.Errorf("EVT_SIEM_SA missing client.address or user_agent.original: %+v", byID["EVT_SIEM_SA"])
+		}
+		if byID["EVT_SIEM_APP"]["client.address"] != "192.0.2.99" {
+			t.Errorf("EVT_SIEM_APP client.address = %q, want 192.0.2.99", byID["EVT_SIEM_APP"]["client.address"])
+		}
+
+		// No SIEM/PII strings in metrics payloads.
+		for _, mp := range rawMetrics {
+			for _, s := range []string{"HUMAN_ID_CANARY_SIEM", "CANARY_SIEM_FULLNAME", "canary.siem@example.com", "198.51.100.88", "CANARY_SIEM_UA"} {
+				if bytes.Contains(mp, []byte(s)) {
+					t.Errorf("SIEM value %q leaked into OTLP metrics payload", s)
+				}
+			}
+		}
+	})
+
+	t.Run("actor_id_mode hmac keeps raw ID out of user.*", func(t *testing.T) {
+		byID, _, _, _, _ := runScenario(t, false, "hmac", true)
+		human := byID["EVT_SIEM_HUMAN"]
+		if val, ok := human["user.id"]; ok {
+			t.Errorf("actor_id_mode=hmac must omit user.id, got %q", val)
+		}
+		if !strings.HasPrefix(human["user.hash"], "h1:") || len(human["user.hash"]) != 35 {
+			t.Errorf("actor_id_mode=hmac user.hash = %q, want h1:<32-hex>", human["user.hash"])
+		}
+		for k, v := range human {
+			if strings.HasPrefix(k, "user.") && strings.Contains(v, "HUMAN_ID_CANARY_SIEM") {
+				t.Errorf("raw actor ID leaked into %s=%q", k, v)
+			}
+		}
+		for k, v := range byID["EVT_SIEM_SA"] {
+			if strings.HasPrefix(k, "user.") {
+				t.Errorf("service-account emitted %s=%q in hmac mode", k, v)
+			}
+		}
+	})
+
+	t.Run("actor_id_mode omit keeps raw ID out of user.*", func(t *testing.T) {
+		byID, _, _, _, _ := runScenario(t, false, "omit", false)
+		human := byID["EVT_SIEM_HUMAN"]
+		for _, k := range []string{"user.id", "user.hash"} {
+			if val, ok := human[k]; ok {
+				t.Errorf("actor_id_mode=omit must omit %s, got %q", k, val)
+			}
+		}
+		for k, v := range human {
+			if strings.HasPrefix(k, "user.") && strings.Contains(v, "HUMAN_ID_CANARY_SIEM") {
+				t.Errorf("raw actor ID leaked into %s=%q", k, v)
+			}
+		}
+	})
+
+	t.Run("strip_pii true with actor_id_mode omit leaks zero PII canaries", func(t *testing.T) {
+		byID, rawLogs, rawMetrics, ckptBytes, stderrStr := runScenario(t, true, "omit", false)
+		human := byID["EVT_SIEM_HUMAN"]
+		for _, forbidden := range []string{
+			"user.id", "user.hash", "user.full_name", "user.email",
+			"client.address", "user_agent.original", "os.version", "session.id",
+			"geo.location.lat", "geo.location.lon",
+		} {
+			if val, ok := human[forbidden]; ok {
+				t.Errorf("strip_pii=true emitted forbidden standard attribute %s=%q", forbidden, val)
+			}
+		}
+		if human["os.name"] != "macOS" {
+			t.Errorf("strip_pii=true os.name = %q, want macOS", human["os.name"])
+		}
+
+		canaries := []string{
+			"HUMAN_ID_CANARY_SIEM",
+			"CANARY_SIEM_FULLNAME",
+			"canary.siem@example.com",
+			"198.51.100.88",
+			"203.0.113.55",
+			"192.0.2.99",
+			"CANARY_SIEM_CITY",
+			"CANARY_SIEM_DEVICE",
+			"CANARY_SIEM_SESS",
+			"CANARY_SIEM_UA",
+			"SESS_SA_SIEM",
+			"sa.siem@example.com",
+		}
+		surfaces := map[string]string{
+			"checkpoint.json": string(ckptBytes),
+			"stderr":          stderrStr,
+		}
+		for i, p := range rawLogs {
+			surfaces[fmt.Sprintf("otlp-logs-%d", i)] = string(p)
+		}
+		for i, p := range rawMetrics {
+			surfaces[fmt.Sprintf("otlp-metrics-%d", i)] = string(p)
+		}
+		for surface, content := range surfaces {
+			for _, c := range canaries {
+				if strings.Contains(content, c) {
+					t.Errorf("PRIVACY LEAK: canary %q found in %s", c, surface)
+				}
+			}
+		}
+	})
 }
