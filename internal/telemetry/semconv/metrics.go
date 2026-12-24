@@ -64,12 +64,12 @@ const (
 	EventIngestLagDescription = "Poller ingestion lag (observed_time minus server insert_time) in seconds."
 )
 
-// EventsEmitted is the counter onepassword2otel.events.emitted: Audit events emitted and acknowledged by the OTLP log backend.
+// EventsEmitted is the counter onepassword2otel.events.emitted: Audit events in fully or partially acknowledged OTLP log requests (on partial rejection, every record in the request counts as emitted).
 // Attributes: action_group, actor_type, category, outcome.
 const (
 	EventsEmittedName        = "onepassword2otel.events.emitted"
 	EventsEmittedUnit        = "{event}"
-	EventsEmittedDescription = "Audit events emitted and acknowledged by the OTLP log backend."
+	EventsEmittedDescription = "Audit events in fully or partially acknowledged OTLP log requests (on partial rejection, every record in the request counts as emitted)."
 )
 
 // EventsExcluded is the counter onepassword2otel.events.excluded: Deduplicated upstream events dropped by scope or noise filters, by reason and category.

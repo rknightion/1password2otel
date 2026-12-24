@@ -52,12 +52,23 @@ type LogExporterConfig struct {
 
 // ExportResult summarises the synchronous outcome of exporting a slice of log records.
 type ExportResult struct {
-	Accepted        []*events.LogRecord
-	PoisonDropped   []*events.LogRecord
-	PartialRejected int64
+	// Accepted contains records from fully acknowledged requests.
+	Accepted []*events.LogRecord
+	// PoisonDropped contains single records permanently rejected with HTTP 400/413.
+	PoisonDropped []*events.LogRecord
 	// PartialBatches contains every record in partially acknowledged requests.
-	// OTLP gives only a count, so Accepted is for accounting, not exact identity.
+	// OTLP PartialSuccess reports only a rejected count, not which records were
+	// rejected, so these records are kept separate from Accepted.
 	PartialBatches []*events.LogRecord
+	// PartialAccepted is the backend-reported accepted count across partial batches.
+	PartialAccepted int
+	PartialRejected int64
+}
+
+// AcceptedCount returns the total number of records acknowledged by the backend,
+// combining fully accepted batches and the accepted count from partial batches.
+func (r ExportResult) AcceptedCount() int {
+	return len(r.Accepted) + r.PartialAccepted
 }
 
 // LogExporter sends audit LogRecords synchronously over OTLP/HTTP protobuf.
@@ -185,8 +196,11 @@ func (e *LogExporter) sendChunk(ctx context.Context, chunk []*events.LogRecord, 
 				"rejected_log_records", rejected,
 				"backend_error", truncateSanitised(ps.GetErrorMessage()),
 			)
-			acceptedCount := max(len(chunk)-int(rejected), 0)
-			total.Accepted = append(total.Accepted, chunk[:acceptedCount]...)
+			acceptedCount := 0
+			if rejected < int64(len(chunk)) {
+				acceptedCount = len(chunk) - int(rejected)
+			}
+			total.PartialAccepted += acceptedCount
 			total.PartialBatches = append(total.PartialBatches, chunk...)
 			total.PartialRejected += rejected
 			return nil
