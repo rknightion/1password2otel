@@ -67,6 +67,7 @@ type Store struct {
 	lockFile   *os.File
 	maxEntries int
 	state      State
+	saveCount  uint64
 }
 
 // Open acquires an exclusive non-blocking flock on dir/checkpoint.lock and loads
@@ -168,6 +169,11 @@ func (s *Store) DedupSize() int {
 	return len(s.state.Dedup)
 }
 
+// SaveCount returns the number of successful atomic saves performed by this Store.
+func (s *Store) SaveCount() uint64 {
+	return s.saveCount
+}
+
 // SetScanWatermark monotonically advances scan_watermark.
 func (s *Store) SetScanWatermark(ts time.Time) {
 	u := ts.UTC()
@@ -251,7 +257,7 @@ func (s *Store) Prune(overlap time.Duration) int {
 
 // Save atomically persists checkpoint.json via temp file + fsync + rename + dir fsync.
 func (s *Store) Save() error {
-	payload, err := json.MarshalIndent(s.state, "", "  ")
+	payload, err := json.Marshal(s.state)
 	if err != nil {
 		return fmt.Errorf("checkpoint: marshal state: %w", err)
 	}
@@ -289,6 +295,7 @@ func (s *Store) Save() error {
 		return fmt.Errorf("checkpoint: rename state file: %w", err)
 	}
 	cleanup = false
+	s.saveCount++
 
 	// Fsync parent directory so the rename is durable across power loss.
 	if dirFD, err := os.Open(s.dir); err == nil {

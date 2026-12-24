@@ -1,7 +1,10 @@
 package checkpoint
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,4 +123,106 @@ func TestStoreRejectsCorruptJSONAndBadSchema(t *testing.T) {
 	if _, err := Open(dir, fp, 100); !errors.Is(err, ErrUnsupportedSchema) {
 		t.Fatalf("bad schema error = %v, want ErrUnsupportedSchema", err)
 	}
+}
+
+func TestStoreSavesCompactJSONAndLoadsPrettyJSON(t *testing.T) {
+	dir := t.TempDir()
+	fp := Fingerprint("eu", "CLIENT_COMPACT")
+
+	st, err := Open(dir, fp, 100)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	wm := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	ins := wm.Add(-15 * time.Second)
+	st.SetScanWatermark(wm)
+	st.RecordEventInsertTime(ins)
+	st.Record("EVT_COMPACT_1", ins)
+
+	if err := st.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if st.SaveCount() != 1 {
+		t.Fatalf("SaveCount = %d, want 1", st.SaveCount())
+	}
+
+	statePath := filepath.Join(dir, stateFileName)
+	rawBytes, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read checkpoint.json: %v", err)
+	}
+	if !bytes.HasSuffix(rawBytes, []byte("\n")) {
+		t.Fatalf("checkpoint.json missing trailing newline")
+	}
+	if bytes.Contains(bytes.TrimSuffix(rawBytes, []byte("\n")), []byte("\n")) {
+		t.Fatalf("expected compact single-line JSON, got multiline:\n%s", rawBytes)
+	}
+
+	var parsed State
+	if err := json.Unmarshal(rawBytes, &parsed); err != nil {
+		t.Fatalf("unmarshal compact checkpoint.json: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Re-write the exact state using legacy MarshalIndent formatting and verify Open loads it cleanly.
+	prettyBytes, err := json.MarshalIndent(parsed, "", "  ")
+	if err != nil {
+		t.Fatalf("MarshalIndent: %v", err)
+	}
+	prettyBytes = append(prettyBytes, '\n')
+	if err := os.WriteFile(statePath, prettyBytes, 0o600); err != nil {
+		t.Fatalf("write pretty checkpoint.json: %v", err)
+	}
+
+	st2, err := Open(dir, fp, 100)
+	if err != nil {
+		t.Fatalf("Open pretty checkpoint.json: %v", err)
+	}
+	defer func() { _ = st2.Close() }()
+
+	if !st2.ScanWatermark().Equal(wm) {
+		t.Fatalf("ScanWatermark = %s, want %s", st2.ScanWatermark(), wm)
+	}
+	if !st2.LastEventInsertTime().Equal(ins) {
+		t.Fatalf("LastEventInsertTime = %s, want %s", st2.LastEventInsertTime(), ins)
+	}
+	if !st2.Has("EVT_COMPACT_1") {
+		t.Fatalf("expected dedup entry to survive pretty-JSON reload")
+	}
+}
+
+func BenchmarkStoreSave10k(b *testing.B) {
+	dir := b.TempDir()
+	st, err := Open(dir, Fingerprint("eu", "BENCH_CLIENT"), 20000)
+	if err != nil {
+		b.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st.SetScanWatermark(t0)
+	st.RecordEventInsertTime(t0.Add(-30 * time.Second))
+	for i := range 10000 {
+		st.Record(fmt.Sprintf("EVT_%05d", i), t0.Add(-time.Duration(i)*time.Millisecond))
+	}
+	if err := st.Save(); err != nil {
+		b.Fatalf("warm Save: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := st.Save(); err != nil {
+			b.Fatalf("Save: %v", err)
+		}
+	}
+	b.StopTimer()
+	info, err := os.Stat(filepath.Join(dir, stateFileName))
+	if err != nil {
+		b.Fatalf("stat checkpoint.json: %v", err)
+	}
+	b.ReportMetric(float64(info.Size()), "file_bytes")
 }

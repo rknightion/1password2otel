@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -33,6 +35,64 @@ type stubEventsClient struct {
 
 func (s *stubEventsClient) ListAuditEvents(ctx context.Context, req onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
 	return s.fn(ctx, req)
+}
+
+type discardLogSink struct{}
+
+func (discardLogSink) ExportBatch(_ context.Context, records []*events.LogRecord) (otlp.ExportResult, error) {
+	return otlp.ExportResult{Accepted: records}, nil
+}
+
+func BenchmarkPollerOnePageLivePoll(b *testing.B) {
+	dir := b.TempDir()
+	st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "BENCH_CID"), 20000)
+	if err != nil {
+		b.Fatalf("checkpoint.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st.ForceScanWatermark(now.Add(-2 * time.Minute))
+	for i := range 10000 {
+		st.Record(fmt.Sprintf("SEED_%05d", i), now.Add(-10*time.Second))
+	}
+
+	var seq int
+	client := &stubEventsClient{
+		fn: func(_ context.Context, _ onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			seq++
+			ev := rawEventJSON(fmt.Sprintf("LIVE_%d", seq), now.Add(-time.Minute), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U")
+			return onepassword.ListAuditEventsResponse{
+				Results:    []json.RawMessage{ev},
+				ServerTime: now,
+			}, nil
+		},
+	}
+
+	proc := events.NewProcessor(events.ProcessorConfig{Mode: "tenant"})
+	p, err := New(Config{
+		Interval:             time.Minute,
+		InitialLookback:      time.Hour,
+		Overlap:              time.Hour,
+		LateIndexMargin:      2 * time.Minute,
+		MaxPageSize:          100,
+		MaxPagesPerSlice:     10,
+		CatchupSliceDuration: time.Hour,
+		Clock:                func() time.Time { return now },
+	}, client, proc, st, discardLogSink{}, nil)
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		now = now.Add(time.Millisecond)
+		if err := p.PollOnce(ctx); err != nil {
+			b.Fatalf("PollOnce: %v", err)
+		}
+	}
 }
 
 type stubLogSink struct {
@@ -662,4 +722,247 @@ func TestPollerBackfillLogsAndCountsDecodeErrors(t *testing.T) {
 	if warnCount != 2 {
 		t.Fatalf("decode warning count = %d (logs=%s), want 2", warnCount, logs)
 	}
+}
+
+func TestPollerCheckpointSaveCountAndCrashSafety(t *testing.T) {
+	t.Run("one-page live poll saves once", func(t *testing.T) {
+		dir := t.TempDir()
+		fp := checkpoint.Fingerprint("eu", "CID_SAVE_1")
+		st, err := checkpoint.Open(dir, fp, 1000)
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		st.ForceScanWatermark(now.Add(-5 * time.Minute))
+		if err := st.Save(); err != nil {
+			t.Fatalf("initial Save: %v", err)
+		}
+		savesBefore := st.SaveCount()
+
+		evTime := now.Add(-3 * time.Minute)
+		client := &stubEventsClient{
+			fn: func(_ context.Context, _ onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+				return onepassword.ListAuditEventsResponse{
+					Results:    []json.RawMessage{rawEventJSON("EVT_1PAGE", evTime, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U")},
+					ServerTime: now,
+				}, nil
+			},
+		}
+		sink := &stubLogSink{}
+		p, err := New(Config{
+			Interval:             time.Minute,
+			Overlap:              5 * time.Minute,
+			LateIndexMargin:      2 * time.Minute,
+			MaxPageSize:          100,
+			MaxPagesPerSlice:     10,
+			CatchupSliceDuration: time.Hour,
+			Clock:                func() time.Time { return now },
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, sink, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		if err := p.PollOnce(t.Context()); err != nil {
+			t.Fatalf("PollOnce: %v", err)
+		}
+		if got := st.SaveCount() - savesBefore; got != 1 {
+			t.Fatalf("1-page live poll SaveCount delta = %d, want 1", got)
+		}
+		if len(sink.records) != 1 || sink.records[0].EventID != "EVT_1PAGE" {
+			t.Fatalf("emitted = %+v, want [EVT_1PAGE]", sink.records)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		st2, err := checkpoint.Open(dir, fp, 1000)
+		if err != nil {
+			t.Fatalf("re-Open: %v", err)
+		}
+		defer func() { _ = st2.Close() }()
+		if !st2.ScanWatermark().Equal(now.Add(-2 * time.Minute)) {
+			t.Fatalf("reloaded ScanWatermark = %s, want %s", st2.ScanWatermark(), now.Add(-2*time.Minute))
+		}
+		if !st2.LastEventInsertTime().Equal(evTime) {
+			t.Fatalf("reloaded LastEventInsertTime = %s, want %s", st2.LastEventInsertTime(), evTime)
+		}
+		if !st2.Has("EVT_1PAGE") {
+			t.Fatalf("expected EVT_1PAGE in reloaded dedup")
+		}
+	})
+
+	t.Run("two-page slice saves mid-slice and once at end of slice", func(t *testing.T) {
+		dir := t.TempDir()
+		fp := checkpoint.Fingerprint("eu", "CID_SAVE_2")
+		st, err := checkpoint.Open(dir, fp, 1000)
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		wm0 := now.Add(-10 * time.Minute)
+		st.ForceScanWatermark(wm0)
+		if err := st.Save(); err != nil {
+			t.Fatalf("initial Save: %v", err)
+		}
+		savesBefore := st.SaveCount()
+
+		ev1Time := now.Add(-4 * time.Minute)
+		ev2Time := now.Add(-3 * time.Minute)
+		var midSliceSaves uint64
+		var midSliceDiskState checkpoint.State
+
+		client := &stubEventsClient{
+			fn: func(_ context.Context, req onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+				if req.PageToken == "" {
+					return onepassword.ListAuditEventsResponse{
+						Results:       []json.RawMessage{rawEventJSON("EVT_P1", ev1Time, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U")},
+						NextPageToken: "page-2",
+						ServerTime:    now,
+					}, nil
+				}
+				if req.PageToken != "page-2" {
+					t.Fatalf("unexpected PageToken %q", req.PageToken)
+				}
+				midSliceSaves = st.SaveCount() - savesBefore
+				raw, readErr := os.ReadFile(filepath.Join(dir, "checkpoint.json"))
+				if readErr != nil {
+					t.Fatalf("read mid-slice checkpoint.json: %v", readErr)
+				}
+				if unmarshalErr := json.Unmarshal(raw, &midSliceDiskState); unmarshalErr != nil {
+					t.Fatalf("unmarshal mid-slice checkpoint.json: %v", unmarshalErr)
+				}
+				return onepassword.ListAuditEventsResponse{
+					Results:    []json.RawMessage{rawEventJSON("EVT_P2", ev2Time, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U")},
+					ServerTime: now,
+				}, nil
+			},
+		}
+		sink := &stubLogSink{}
+		p, err := New(Config{
+			Interval:             time.Minute,
+			Overlap:              5 * time.Minute,
+			LateIndexMargin:      2 * time.Minute,
+			MaxPageSize:          100,
+			MaxPagesPerSlice:     10,
+			CatchupSliceDuration: time.Hour,
+			Clock:                func() time.Time { return now },
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, sink, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		if err := p.PollOnce(t.Context()); err != nil {
+			t.Fatalf("PollOnce: %v", err)
+		}
+		if midSliceSaves != 1 {
+			t.Fatalf("mid-slice SaveCount delta = %d, want 1", midSliceSaves)
+		}
+		if !midSliceDiskState.ScanWatermark.Equal(wm0) {
+			t.Fatalf("mid-slice ScanWatermark on disk = %s, want unchanged %s", midSliceDiskState.ScanWatermark, wm0)
+		}
+		if len(midSliceDiskState.Dedup) != 1 {
+			t.Fatalf("mid-slice dedup len on disk = %d, want 1", len(midSliceDiskState.Dedup))
+		}
+		if got := st.SaveCount() - savesBefore; got != 2 {
+			t.Fatalf("2-page slice total SaveCount delta = %d, want 2", got)
+		}
+		if len(sink.records) != 2 {
+			t.Fatalf("emitted count = %d, want 2", len(sink.records))
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		st2, err := checkpoint.Open(dir, fp, 1000)
+		if err != nil {
+			t.Fatalf("re-Open: %v", err)
+		}
+		defer func() { _ = st2.Close() }()
+		if !st2.ScanWatermark().Equal(now.Add(-2 * time.Minute)) {
+			t.Fatalf("reloaded ScanWatermark = %s, want %s", st2.ScanWatermark(), now.Add(-2*time.Minute))
+		}
+		if !st2.Has("EVT_P1") || !st2.Has("EVT_P2") {
+			t.Fatalf("expected both EVT_P1 and EVT_P2 in reloaded dedup")
+		}
+	})
+
+	t.Run("export failure saves acked dedup without advancing watermark", func(t *testing.T) {
+		dir := t.TempDir()
+		fp := checkpoint.Fingerprint("eu", "CID_SAVE_ERR")
+		st, err := checkpoint.Open(dir, fp, 1000)
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		wm0 := now.Add(-10 * time.Minute)
+		st.ForceScanWatermark(wm0)
+		if err := st.Save(); err != nil {
+			t.Fatalf("initial Save: %v", err)
+		}
+		savesBefore := st.SaveCount()
+
+		client := &stubEventsClient{
+			fn: func(_ context.Context, _ onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+				return onepassword.ListAuditEventsResponse{
+					Results: []json.RawMessage{
+						rawEventJSON("EVT_ACKED", now.Add(-4*time.Minute), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+						rawEventJSON("EVT_FAILED", now.Add(-3*time.Minute), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+					},
+					ServerTime: now,
+				}, nil
+			},
+		}
+		partialSink := &partialFailLogSink{failErr: errors.New("otlp 503")}
+		p, err := New(Config{
+			Interval:             time.Minute,
+			Overlap:              5 * time.Minute,
+			LateIndexMargin:      2 * time.Minute,
+			MaxPageSize:          100,
+			MaxPagesPerSlice:     10,
+			CatchupSliceDuration: time.Hour,
+			Clock:                func() time.Time { return now },
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, partialSink, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		if err := p.PollOnce(t.Context()); err == nil {
+			t.Fatalf("expected PollOnce to fail on export error")
+		}
+		if got := st.SaveCount() - savesBefore; got != 1 {
+			t.Fatalf("export-failure SaveCount delta = %d, want 1", got)
+		}
+		if !st.ScanWatermark().Equal(wm0) {
+			t.Fatalf("ScanWatermark advanced on export failure: got %s, want %s", st.ScanWatermark(), wm0)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		st2, err := checkpoint.Open(dir, fp, 1000)
+		if err != nil {
+			t.Fatalf("re-Open: %v", err)
+		}
+		defer func() { _ = st2.Close() }()
+		if !st2.ScanWatermark().Equal(wm0) {
+			t.Fatalf("reloaded ScanWatermark = %s, want %s", st2.ScanWatermark(), wm0)
+		}
+		if !st2.Has("EVT_ACKED") {
+			t.Fatalf("expected ACKed event EVT_ACKED in reloaded dedup")
+		}
+		if st2.Has("EVT_FAILED") {
+			t.Fatalf("unexpected failed event EVT_FAILED in reloaded dedup")
+		}
+	})
+}
+
+type partialFailLogSink struct {
+	failErr error
+}
+
+func (s *partialFailLogSink) ExportBatch(_ context.Context, records []*events.LogRecord) (otlp.ExportResult, error) {
+	return otlp.ExportResult{Accepted: records[:1]}, s.failErr
 }
