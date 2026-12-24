@@ -322,7 +322,7 @@ func (p *Poller) pollSlice(ctx context.Context, wm time.Time, sliceEnd *time.Tim
 		}
 
 		observed := p.clock().UTC()
-		pageMax, err := p.processAndExportPage(ctx, resp.Results, observed)
+		pageMax, exported, err := p.processAndExportPage(ctx, resp.Results, observed)
 		if pageMax.After(maxRawInsert) {
 			maxRawInsert = pageMax
 		}
@@ -368,6 +368,14 @@ func (p *Poller) pollSlice(ctx context.Context, wm time.Time, sliceEnd *time.Tim
 			return p.store.Save()
 		}
 
+		// Persist intermediate-page dedup progress before fetching the next page;
+		// the last page relies on the single end-of-slice save above.
+		if exported {
+			if err := p.store.Save(); err != nil {
+				return err
+			}
+		}
+
 		pageToken = resp.NextPageToken
 
 		// Proactively pace if upstream rate-limit headroom runs low.
@@ -391,7 +399,7 @@ func (p *Poller) pollSlice(ctx context.Context, wm time.Time, sliceEnd *time.Tim
 	return fmt.Errorf("poller: slice exceeded max_pages_per_slice (%d)", p.cfg.MaxPagesPerSlice)
 }
 
-func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.RawMessage, observed time.Time) (time.Time, error) {
+func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.RawMessage, observed time.Time) (time.Time, bool, error) {
 	var maxInsert time.Time
 	admitted := make([]*events.LogRecord, 0, len(rawResults))
 	type dedupItem struct {
@@ -438,7 +446,7 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 	}
 
 	if len(admitted) == 0 {
-		return maxInsert, nil
+		return maxInsert, false, nil
 	}
 
 	res, err := p.sink.ExportBatch(ctx, admitted)
@@ -469,9 +477,9 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 	}
 
 	if err != nil {
-		return maxInsert, err
+		return maxInsert, false, err
 	}
-	return maxInsert, p.store.Save()
+	return maxInsert, true, nil
 }
 
 // BackfillSummary reports the outcome of a bounded historical backfill run.
