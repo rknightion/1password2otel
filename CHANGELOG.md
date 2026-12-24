@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.2](https://github.com/rknightion/1password2otel/compare/v0.3.1...v0.3.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **otlp:** fail and retry unreadable non-empty 2xx logs responses ([#125](https://github.com/rknightion/1password2otel/issues/125)) ([1f30ada](https://github.com/rknightion/1password2otel/commit/1f30ada398d1c45ec05a59ca0e3aebe8c683e768))
+* **poller:** log and count audit event decode errors during backfill ([#133](https://github.com/rknightion/1password2otel/issues/133)) ([a5ff656](https://github.com/rknightion/1password2otel/commit/a5ff656e717807ddd2c48b6abb8fa0dbe0d8ed22))
+* **poller:** record per-record metrics for all records in partially rejected OTLP batches ([#130](https://github.com/rknightion/1password2otel/issues/130)) ([2da2787](https://github.com/rknightion/1password2otel/commit/2da27874201567784ad82365539d7cd7c1d056c4))
+* **schema:** validate observed enum values and field keys in redacted probe ([#127](https://github.com/rknightion/1password2otel/issues/127)) ([27737c4](https://github.com/rknightion/1password2otel/commit/27737c4169bdcee11ecdec3b64461763dcc14329))
+
 ## [0.3.1](https://github.com/rknightion/1password2otel/compare/v0.3.0...v0.3.1) (2026-12-23)
 
 
