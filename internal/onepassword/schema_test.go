@@ -262,3 +262,157 @@ func TestSummarizeRedactedSchemaPreservesVerifiedWireShapes(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeRedactedSchemaRejectsUnknownShapeMatchingValuesAndKeys(t *testing.T) {
+	t.Run("issue 134 synthetic event", func(t *testing.T) {
+		raw := json.RawMessage(`{"category":"syntheticsecret","syntheticname":"ignored"}`)
+
+		summary, err := SummarizeRedactedSchema([]json.RawMessage{raw})
+		if err != nil {
+			t.Fatalf("SummarizeRedactedSchema: %v", err)
+		}
+
+		encoded, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatalf("marshal summary: %v", err)
+		}
+		serialized := string(encoded)
+		for _, canary := range []string{"syntheticsecret", "syntheticname"} {
+			if strings.Contains(serialized, canary) {
+				t.Errorf("redacted schema leaked %q in output: %s", canary, serialized)
+			}
+		}
+
+		if got := strings.Join(summary.ObservedEnums["category"], ","); got != "<unrecognised>" {
+			t.Errorf("ObservedEnums[category] = %q, want %q", got, "<unrecognised>")
+		}
+		if got := strings.Join(summary.FieldTypes["<unrecognised>"], ","); got != "string" {
+			t.Errorf("FieldTypes[<unrecognised>] = %q, want %q", got, "string")
+		}
+		if got := summary.FieldPresence["<unrecognised>"]; got != 1 {
+			t.Errorf("FieldPresence[<unrecognised>] = %d, want 1", got)
+		}
+		if _, leaked := summary.FieldTypes["syntheticname"]; leaked {
+			t.Errorf("FieldTypes unexpectedly retained unknown key %q", "syntheticname")
+		}
+	})
+
+	t.Run("lowercase shape-matching unknown enums and nested keys", func(t *testing.T) {
+		canaries := []string{
+			"synthetic-category",
+			"synthetic.secret.action",
+			"synthetic-actor",
+			"synthetic_actor_key",
+			"synthetic-origin",
+			"synthetic_context_key",
+			"nested_secret_key",
+			"synthetic_location_key",
+			"synthetic-diff",
+			"synthetic_diff_key",
+			"synthetic-result",
+			"synthetic-reason",
+			"synthetic_outcome_key",
+			"synthetic-target",
+			"synthetic_target",
+			"synthetic_nested",
+			"ZZ",
+			"synthetic/vault",
+			"synthetic_vault_key",
+			"QQ",
+			"synthetic-state",
+			"WW",
+			"synthetic-account-type",
+			"synthetic_account_key",
+			"synthetic-subject",
+			"synthetic_token_key",
+			"synthetic-stage",
+			"synthetic_signin_key",
+		}
+
+		raw := json.RawMessage(`{
+			"insert_time": "2026-12-12T18:00:01Z",
+			"category": "synthetic-category",
+			"action": "synthetic.secret.action",
+			"city": "ignored",
+			"actor": {
+				"type": "synthetic-actor",
+				"synthetic_actor_key": "ignored"
+			},
+			"context": {
+				"origin": "synthetic-origin",
+				"synthetic_context_key": {"nested_secret_key": "ignored"},
+				"location": {"synthetic_location_key": "ignored"}
+			},
+			"diff": {
+				"type": "synthetic-diff",
+				"synthetic_diff_key": "ignored"
+			},
+			"outcome": {
+				"result": "synthetic-result",
+				"reason": "synthetic-reason",
+				"synthetic_outcome_key": "ignored"
+			},
+			"targets": [
+				{"type": "synthetic-target", "synthetic_target": {"synthetic_nested": "ignored"}},
+				{"type": "vault", "vault": {"id": "V1", "type": "ZZ", "type_description": "synthetic/vault", "synthetic_vault_key": "ignored", "city": "ignored"}},
+				{"type": "account", "account": {"state": "QQ", "state_description": "synthetic-state", "type": "WW", "type_description": "synthetic-account-type", "synthetic_account_key": "ignored"}},
+				{"type": "api-access-token", "api_access_token": {"subject_type": "synthetic-subject", "synthetic_token_key": "ignored"}},
+				{"type": "sign-in", "sign_in": {"stage": "synthetic-stage", "synthetic_signin_key": "ignored"}}
+			]
+		}`)
+
+		summary, err := SummarizeRedactedSchema([]json.RawMessage{raw})
+		if err != nil {
+			t.Fatalf("SummarizeRedactedSchema: %v", err)
+		}
+
+		encoded, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatalf("marshal summary: %v", err)
+		}
+		serialized := string(encoded)
+		for _, canary := range canaries {
+			if strings.Contains(serialized, canary) {
+				t.Errorf("redacted schema leaked %q", canary)
+			}
+		}
+
+		for _, path := range []string{
+			"category",
+			"action",
+			"actor.type",
+			"context.origin",
+			"diff.type",
+			"outcome.result",
+			"outcome.reason",
+			"targets[].vault.type",
+			"targets[].vault.type_description",
+			"targets[].account.state",
+			"targets[].account.state_description",
+			"targets[].account.type",
+			"targets[].account.type_description",
+			"targets[].api_access_token.subject_type",
+			"targets[].sign_in.stage",
+		} {
+			if got := strings.Join(summary.ObservedEnums[path], ","); got != "<unrecognised>" {
+				t.Errorf("ObservedEnums[%q] = %q, want %q", path, got, "<unrecognised>")
+			}
+		}
+
+		if got := strings.Join(summary.ObservedEnums["targets[].type"], ","); got != "<unrecognised>,account,api-access-token,sign-in,vault" {
+			t.Errorf("ObservedEnums[targets[].type] = %q, want %q", got, "<unrecognised>,account,api-access-token,sign-in,vault")
+		}
+		if got := strings.Join(summary.TargetNestedKeys["<unrecognised>"], ","); got != "<unrecognised>.<unrecognised>" {
+			t.Errorf("TargetNestedKeys[<unrecognised>] = %q, want %q", got, "<unrecognised>.<unrecognised>")
+		}
+		if got := strings.Join(summary.TargetNestedKeys["vault"], ","); got != "vault.<unrecognised>,vault.id,vault.type,vault.type_description" {
+			t.Errorf("TargetNestedKeys[vault] = %q, want %q", got, "vault.<unrecognised>,vault.id,vault.type,vault.type_description")
+		}
+		if _, leaked := summary.FieldTypes["city"]; leaked {
+			t.Errorf("FieldTypes unexpectedly retained out-of-context key %q at top level", "city")
+		}
+		if _, leaked := summary.FieldTypes["targets[].vault.city"]; leaked {
+			t.Errorf("FieldTypes unexpectedly retained out-of-context key %q under targets[].vault", "city")
+		}
+	})
+}
