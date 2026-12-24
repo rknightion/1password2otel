@@ -171,7 +171,10 @@ func (e *LogExporter) sendChunk(ctx context.Context, chunk []*events.LogRecord, 
 	if statusCode >= 200 && statusCode < 300 {
 		var pbResp collectorlogspb.ExportLogsServiceResponse
 		if len(respBody) > 0 {
-			_ = proto.Unmarshal(respBody, &pbResp)
+			if err := proto.Unmarshal(respBody, &pbResp); err != nil {
+				e.metrics.RecordExportRequest(ctx, "logs", "error")
+				return fmt.Errorf("otlp: decode logs response HTTP %d: %w", statusCode, err)
+			}
 		}
 		if ps := pbResp.GetPartialSuccess(); ps != nil && ps.GetRejectedLogRecords() > 0 {
 			rejected := ps.GetRejectedLogRecords()
