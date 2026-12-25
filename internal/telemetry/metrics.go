@@ -168,10 +168,14 @@ func newOTLPMetricExporter(ctx context.Context, cfg Config, m *Metrics) (sdkmetr
 	if timeout <= 0 {
 		timeout = defaultExportTimeout
 	}
+	tr, err := MetricsTransport()
+	if err != nil {
+		return nil, err
+	}
 	// A supplied client replaces the exporter's own, so it carries the timeout.
 	opts := []otlpmetrichttp.Option{
 		otlpmetrichttp.WithEndpointURL(cfg.MetricsEndpoint),
-		otlpmetrichttp.WithHTTPClient(WithoutRedirects(&http.Client{Transport: metricsTransport(), Timeout: timeout})),
+		otlpmetrichttp.WithHTTPClient(WithoutRedirects(&http.Client{Transport: tr, Timeout: timeout})),
 	}
 	if strings.EqualFold(cfg.Compression, "none") {
 		opts = append(opts, otlpmetrichttp.WithCompression(otlpmetrichttp.NoCompression))

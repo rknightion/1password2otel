@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -103,7 +104,7 @@ func TestMetricsExporterUsesTLSEnvironment(t *testing.T) {
 	}
 }
 
-func clearLogsTLSEnv(t *testing.T) {
+func clearTLSEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
 		"OTEL_EXPORTER_OTLP_CERTIFICATE",
@@ -112,33 +113,47 @@ func clearLogsTLSEnv(t *testing.T) {
 		"OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE",
 		"OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE",
 		"OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY",
+		"OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
 	} {
 		t.Setenv(key, "")
 	}
 }
 
 func TestLogsTransportTLSEnvironment(t *testing.T) {
+	runSignalTransportTLSEnvTests(t, "LOGS", "/v1/logs", LogsTransport)
+}
+
+func TestMetricsTransportTLSEnvironment(t *testing.T) {
+	runSignalTransportTLSEnvTests(t, "METRICS", "/v1/metrics", MetricsTransport)
+}
+
+func runSignalTransportTLSEnvTests(t *testing.T, signal, path string, buildTransport func() (http.RoundTripper, error)) {
+	t.Helper()
+	prefix := "OTEL_EXPORTER_OTLP_" + signal + "_"
+
 	t.Run("unset_returns_nil", func(t *testing.T) {
-		clearLogsTLSEnv(t)
-		tr, err := LogsTransport()
+		clearTLSEnv(t)
+		tr, err := buildTransport()
 		if err != nil {
-			t.Fatalf("LogsTransport: %v", err)
+			t.Fatalf("transport: %v", err)
 		}
 		if tr != nil {
-			t.Fatalf("LogsTransport = %T, want nil", tr)
+			t.Fatalf("transport = %T, want nil", tr)
 		}
 	})
 
 	t.Run("whitespace_returns_nil", func(t *testing.T) {
-		clearLogsTLSEnv(t)
+		clearTLSEnv(t)
 		t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", "   \t ")
-		t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE", " \n ")
-		tr, err := LogsTransport()
+		t.Setenv(prefix+"CLIENT_CERTIFICATE", " \n ")
+		tr, err := buildTransport()
 		if err != nil {
-			t.Fatalf("LogsTransport: %v", err)
+			t.Fatalf("transport: %v", err)
 		}
 		if tr != nil {
-			t.Fatalf("LogsTransport = %T, want nil", tr)
+			t.Fatalf("transport = %T, want nil", tr)
 		}
 	})
 
@@ -201,59 +216,59 @@ func TestLogsTransportTLSEnvironment(t *testing.T) {
 			},
 		},
 		{
-			name: "logs_overrides_generic",
+			name: "signal_overrides_generic",
 			envs: map[string]string{
-				"OTEL_EXPORTER_OTLP_CERTIFICATE":             badCA,
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE":      badCert,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":              badKey,
-				"OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE":        " " + goodCA + " ",
-				"OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE": goodCert,
-				"OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY":         goodKey,
+				"OTEL_EXPORTER_OTLP_CERTIFICATE":        badCA,
+				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": badCert,
+				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         badKey,
+				prefix + "CERTIFICATE":                  " " + goodCA + " ",
+				prefix + "CLIENT_CERTIFICATE":           goodCert,
+				prefix + "CLIENT_KEY":                   goodKey,
 			},
 		},
 		{
-			name: "logs_ca_with_generic_client_pair",
+			name: "signal_ca_with_generic_client_pair",
 			envs: map[string]string{
 				"OTEL_EXPORTER_OTLP_CERTIFICATE":        badCA,
-				"OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE":   goodCA,
+				prefix + "CERTIFICATE":                  goodCA,
 				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": goodCert,
 				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         goodKey,
 			},
 		},
 		{
-			name: "generic_ca_with_logs_client_pair",
+			name: "generic_ca_with_signal_client_pair",
 			envs: map[string]string{
-				"OTEL_EXPORTER_OTLP_CERTIFICATE":             goodCA,
-				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE":      badCert,
-				"OTEL_EXPORTER_OTLP_CLIENT_KEY":              badKey,
-				"OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE": goodCert,
-				"OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY":         goodKey,
+				"OTEL_EXPORTER_OTLP_CERTIFICATE":        goodCA,
+				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": badCert,
+				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         badKey,
+				prefix + "CLIENT_CERTIFICATE":           goodCert,
+				prefix + "CLIENT_KEY":                   goodKey,
 			},
 		},
 		{
 			name: "symlinked_secret_mount",
 			envs: map[string]string{
-				"OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE":        symCA,
-				"OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE": symCert,
-				"OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY":         symKey,
+				prefix + "CERTIFICATE":        symCA,
+				prefix + "CLIENT_CERTIFICATE": symCert,
+				prefix + "CLIENT_KEY":         symKey,
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clearLogsTLSEnv(t)
+			clearTLSEnv(t)
 			for k, v := range tc.envs {
 				t.Setenv(k, v)
 			}
 			before := hits.Load()
-			tr, err := LogsTransport()
+			tr, err := buildTransport()
 			if err != nil {
-				t.Fatalf("LogsTransport: %v", err)
+				t.Fatalf("transport: %v", err)
 			}
 			if tr == nil {
-				t.Fatal("LogsTransport returned nil transport")
+				t.Fatal("transport returned nil")
 			}
 			hc := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-			resp, err := hc.Post(srv.URL+"/v1/logs", "application/x-protobuf", nil)
+			resp, err := hc.Post(srv.URL+path, "application/x-protobuf", nil)
 			if err != nil {
 				t.Fatalf("Post: %v", err)
 			}
@@ -265,17 +280,17 @@ func TestLogsTransportTLSEnvironment(t *testing.T) {
 	}
 
 	t.Run("server_verification_remains_enforced", func(t *testing.T) {
-		clearLogsTLSEnv(t)
-		t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", badCA)
-		t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE", goodCert)
-		t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY", goodKey)
+		clearTLSEnv(t)
+		t.Setenv(prefix+"CERTIFICATE", badCA)
+		t.Setenv(prefix+"CLIENT_CERTIFICATE", goodCert)
+		t.Setenv(prefix+"CLIENT_KEY", goodKey)
 
-		tr, err := LogsTransport()
+		tr, err := buildTransport()
 		if err != nil {
-			t.Fatalf("LogsTransport: %v", err)
+			t.Fatalf("transport: %v", err)
 		}
 		hc := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-		resp, err := hc.Post(srv.URL+"/v1/logs", "application/x-protobuf", nil)
+		resp, err := hc.Post(srv.URL+path, "application/x-protobuf", nil)
 		if err == nil {
 			_ = resp.Body.Close()
 			t.Fatal("request succeeded against untrusted server cert")
@@ -396,7 +411,7 @@ func TestLogsTransportValidationErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			clearLogsTLSEnv(t)
+			clearTLSEnv(t)
 			for k, v := range tc.envs {
 				t.Setenv(k, v)
 			}
@@ -409,6 +424,152 @@ func TestLogsTransportValidationErrors(t *testing.T) {
 			}
 			if tc.wantIs != nil && !strings.Contains(err.Error(), tc.wantIs.Error()) {
 				t.Fatalf("error = %q, want %v", err.Error(), tc.wantIs)
+			}
+		})
+	}
+}
+
+func TestMetricsTLSValidationErrors(t *testing.T) {
+	dir := t.TempDir()
+	dirA := filepath.Join(dir, "a")
+	dirB := filepath.Join(dir, "b")
+	if err := os.MkdirAll(dirA, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	certA, keyA, _ := clientKeyPair(t, dirA)
+	_, keyB, _ := clientKeyPair(t, dirB)
+
+	invalidPEM := filepath.Join(dir, "invalid.pem")
+	if err := os.WriteFile(invalidPEM, []byte("not pem data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.pem")
+
+	cases := []struct {
+		name     string
+		envs     map[string]string
+		wantText string
+		wantIs   error
+	}{
+		{
+			name:     "generic_cert_only",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": certA},
+			wantText: "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE",
+		},
+		{
+			name:     "generic_key_only",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_CLIENT_KEY": keyA},
+			wantText: "OTEL_EXPORTER_OTLP_CLIENT_KEY",
+		},
+		{
+			name:     "metrics_cert_only",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE": certA},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		},
+		{
+			name:     "metrics_key_only",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY": keyA},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
+		},
+		{
+			name: "metrics_cert_only_over_generic_pair",
+			envs: map[string]string{
+				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE":         certA,
+				"OTEL_EXPORTER_OTLP_CLIENT_KEY":                 keyA,
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE": certA,
+			},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		},
+		{
+			name: "metrics_key_only_over_generic_pair",
+			envs: map[string]string{
+				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": certA,
+				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         keyA,
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY": keyA,
+			},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
+		},
+		{
+			name:     "missing_ca_file",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE": missing},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+		},
+		{
+			name:     "directory_as_ca_file",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE": dirA},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+			wantIs:   safefile.ErrNotRegular,
+		},
+		{
+			name:     "invalid_ca_pem",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE": invalidPEM},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+		},
+		{
+			name:     "key_pem_in_ca_file",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE": keyA},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+		},
+		{
+			name: "missing_client_cert",
+			envs: map[string]string{
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE": missing,
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY":         keyA,
+			},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		},
+		{
+			name: "directory_as_client_key",
+			envs: map[string]string{
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE": certA,
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY":         dirA,
+			},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
+			wantIs:   safefile.ErrNotRegular,
+		},
+		{
+			name: "invalid_client_cert_pem",
+			envs: map[string]string{
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE": invalidPEM,
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY":         keyA,
+			},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		},
+		{
+			name: "mismatched_client_keypair",
+			envs: map[string]string{
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE": certA,
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY":         keyB,
+			},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearTLSEnv(t)
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+			ctx := context.Background()
+			m, err := New(ctx, Config{
+				Region:          "eu",
+				MetricsEndpoint: "https://127.0.0.1:1/v1/metrics",
+				Timeout:         100 * time.Millisecond,
+				Interval:        time.Hour,
+			})
+			if err == nil {
+				_ = m.Shutdown(ctx)
+				t.Fatalf("telemetry.New succeeded, want error containing %q", tc.wantText)
+			}
+			if !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantText)
+			}
+			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+				t.Fatalf("error = %q, want errors.Is %v", err.Error(), tc.wantIs)
 			}
 		})
 	}
