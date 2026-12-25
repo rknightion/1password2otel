@@ -43,6 +43,62 @@ func (discardLogSink) ExportBatch(_ context.Context, records []*events.LogRecord
 	return otlp.ExportResult{Accepted: records}, nil
 }
 
+type benchNoopLogSink struct{}
+
+func (benchNoopLogSink) ExportBatch(_ context.Context, _ []*events.LogRecord) (otlp.ExportResult, error) {
+	return otlp.ExportResult{}, nil
+}
+
+func BenchmarkPollerProcessAndExportPageOverlap(b *testing.B) {
+	dir := b.TempDir()
+	st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "BENCH_OVERLAP_CID"), 20000)
+	if err != nil {
+		b.Fatalf("checkpoint.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	const dupCount = 100
+	const newCount = 20 // 100 / 120 = 83.3% overlap duplicates
+
+	page := make([]json.RawMessage, 0, dupCount+newCount)
+	for i := range dupCount {
+		id := fmt.Sprintf("DUP_%05d", i)
+		ts := now.Add(-4*time.Minute + time.Duration(i)*time.Second)
+		st.Record(id, ts)
+		page = append(page, rawEventJSON(id, ts, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"))
+	}
+	for i := range newCount {
+		id := fmt.Sprintf("NEW_%05d", i)
+		ts := now.Add(-30*time.Second + time.Duration(i)*time.Second)
+		page = append(page, rawEventJSON(id, ts, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"))
+	}
+
+	proc := events.NewProcessor(events.ProcessorConfig{Mode: "tenant"})
+	p, err := New(Config{
+		Interval:             time.Minute,
+		InitialLookback:      time.Hour,
+		Overlap:              5 * time.Minute,
+		LateIndexMargin:      2 * time.Minute,
+		MaxPageSize:          1000,
+		MaxPagesPerSlice:     10,
+		CatchupSliceDuration: time.Hour,
+		Clock:                func() time.Time { return now },
+	}, &stubEventsClient{}, proc, st, benchNoopLogSink{}, nil)
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, _, err := p.processAndExportPage(ctx, page, now); err != nil {
+			b.Fatalf("processAndExportPage: %v", err)
+		}
+	}
+}
+
 func BenchmarkPollerOnePageLivePoll(b *testing.B) {
 	dir := b.TempDir()
 	st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "BENCH_CID"), 20000)
@@ -1283,4 +1339,325 @@ func TestBackfillRateLimitPacing(t *testing.T) {
 			t.Fatalf("Backfill error = %v, want context.Canceled", err)
 		}
 	})
+}
+
+func TestPollerOverlapDedupSkipsProjectionAndPreservesWatermarkAndErrorHandling(t *testing.T) {
+	collectMetrics := func(t *testing.T, reader *sdkmetric.ManualReader) (fetched int64, decodeErrs int64) {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(t.Context(), &rm); err != nil {
+			t.Fatalf("Collect metrics: %v", err)
+		}
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				switch m.Name {
+				case semconv.EventsFetchedName:
+					for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+						fetched += dp.Value
+					}
+				case semconv.IoM7kniExporterCollectorErrorsName:
+					for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+						et, _ := dp.Attributes.Value("error.type")
+						if et.AsString() == telemetry.ErrorTypeDecode {
+							decodeErrs += dp.Value
+						}
+					}
+				}
+			}
+		}
+		return fetched, decodeErrs
+	}
+
+	t.Run("overlap duplicates skip full projection and advance watermark", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "CID_DEDUP_SKIP"), 1000)
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		st.ForceScanWatermark(now.Add(-5 * time.Minute))
+		st.Record("EVT_DUP_MALFORMED", now.Add(-4*time.Minute))
+		st.Record("EVT_DUP_OK", now.Add(-3*time.Minute))
+
+		dupLatestTS := now.Add(-90 * time.Second)
+		page := []json.RawMessage{
+			json.RawMessage(fmt.Sprintf(`{"id":" EVT_DUP_MALFORMED ","insert_time":%q,"actor":123}`, dupLatestTS.Format(time.RFC3339Nano))),
+			rawEventJSON("EVT_DUP_OK", now.Add(-3*time.Minute), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+			rawEventJSON("EVT_NEW", now.Add(-150*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		}
+		client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			return onepassword.ListAuditEventsResponse{Results: page, ServerTime: now}, nil
+		}}
+
+		reader := sdkmetric.NewManualReader()
+		metrics, err := telemetry.New(t.Context(), telemetry.Config{Region: "eu", Reader: reader})
+		if err != nil {
+			t.Fatalf("telemetry.New: %v", err)
+		}
+		t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		sink := &stubLogSink{}
+		p, err := New(Config{
+			Overlap:         5 * time.Minute,
+			LateIndexMargin: 2 * time.Minute,
+			Clock:           func() time.Time { return now },
+			Logger:          logger,
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, sink, metrics)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		if err := p.PollOnce(t.Context()); err != nil {
+			t.Fatalf("PollOnce: %v", err)
+		}
+		if len(sink.records) != 1 || sink.records[0].EventID != "EVT_NEW" {
+			t.Fatalf("emitted = %+v, want [EVT_NEW]", sink.records)
+		}
+		if logBuf.Len() != 0 {
+			t.Fatalf("expected zero warnings when duplicate malformed nested body is skipped, got: %s", logBuf.String())
+		}
+		fetched, decodeErrs := collectMetrics(t, reader)
+		if fetched != 1 || decodeErrs != 0 {
+			t.Fatalf("metrics fetched=%d decodeErrs=%d, want 1 and 0", fetched, decodeErrs)
+		}
+		if !st.LastEventInsertTime().Equal(dupLatestTS) {
+			t.Fatalf("LastEventInsertTime = %s, want %s", st.LastEventInsertTime(), dupLatestTS)
+		}
+		if !st.ScanWatermark().Equal(dupLatestTS) {
+			t.Fatalf("ScanWatermark = %s, want %s", st.ScanWatermark(), dupLatestTS)
+		}
+	})
+
+	t.Run("duplicate-only page advances watermark and last event insert time", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "CID_DUP_ONLY"), 1000)
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		st.ForceScanWatermark(now.Add(-5 * time.Minute))
+		st.RecordEventInsertTime(now.Add(-4 * time.Minute))
+		st.Record("EVT_DUP_ONLY", now.Add(-4*time.Minute))
+
+		dupTS := now.Add(-60 * time.Second)
+		client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			return onepassword.ListAuditEventsResponse{
+				Results:    []json.RawMessage{rawEventJSON("EVT_DUP_ONLY", dupTS, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U")},
+				ServerTime: now,
+			}, nil
+		}}
+
+		reader := sdkmetric.NewManualReader()
+		metrics, err := telemetry.New(t.Context(), telemetry.Config{Region: "eu", Reader: reader})
+		if err != nil {
+			t.Fatalf("telemetry.New: %v", err)
+		}
+		t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
+
+		sink := &stubLogSink{}
+		p, err := New(Config{
+			Overlap:         5 * time.Minute,
+			LateIndexMargin: 2 * time.Minute,
+			Clock:           func() time.Time { return now },
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, sink, metrics)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		if err := p.PollOnce(t.Context()); err != nil {
+			t.Fatalf("PollOnce: %v", err)
+		}
+		if len(sink.records) != 0 {
+			t.Fatalf("emitted = %d, want 0", len(sink.records))
+		}
+		fetched, decodeErrs := collectMetrics(t, reader)
+		if fetched != 0 || decodeErrs != 0 {
+			t.Fatalf("metrics fetched=%d decodeErrs=%d, want 0 and 0", fetched, decodeErrs)
+		}
+		if !st.LastEventInsertTime().Equal(dupTS) {
+			t.Fatalf("LastEventInsertTime = %s, want %s", st.LastEventInsertTime(), dupTS)
+		}
+		if !st.ScanWatermark().Equal(dupTS) {
+			t.Fatalf("ScanWatermark = %s, want %s", st.ScanWatermark(), dupTS)
+		}
+	})
+
+	t.Run("first-sight valid header with malformed nested body still errors without advancing maxInsert", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "CID_BAD_NESTED"), 1000)
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		st.ForceScanWatermark(now.Add(-10 * time.Minute))
+
+		goodTS := now.Add(-3 * time.Minute)
+		badTS := now.Add(-30 * time.Second)
+		page := []json.RawMessage{
+			rawEventJSON("EVT_GOOD", goodTS, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+			json.RawMessage(fmt.Sprintf(`{"id":"EVT_BAD_NESTED","insert_time":%q,"targets":"not-an-array"}`, badTS.Format(time.RFC3339Nano))),
+		}
+		client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			return onepassword.ListAuditEventsResponse{Results: page, ServerTime: now}, nil
+		}}
+
+		reader := sdkmetric.NewManualReader()
+		metrics, err := telemetry.New(t.Context(), telemetry.Config{Region: "eu", Reader: reader})
+		if err != nil {
+			t.Fatalf("telemetry.New: %v", err)
+		}
+		t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		sink := &stubLogSink{}
+		p, err := New(Config{
+			Overlap:         5 * time.Minute,
+			LateIndexMargin: 2 * time.Minute,
+			Clock:           func() time.Time { return now },
+			Logger:          logger,
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, sink, metrics)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		if err := p.PollOnce(t.Context()); err != nil {
+			t.Fatalf("PollOnce: %v", err)
+		}
+		if len(sink.records) != 1 || sink.records[0].EventID != "EVT_GOOD" {
+			t.Fatalf("emitted = %+v, want [EVT_GOOD]", sink.records)
+		}
+		if st.Has("EVT_BAD_NESTED") {
+			t.Fatalf("malformed nested record must not be added to dedup store")
+		}
+		if !st.LastEventInsertTime().Equal(goodTS) {
+			t.Fatalf("LastEventInsertTime = %s, want %s (must not advance to bad record %s)", st.LastEventInsertTime(), goodTS, badTS)
+		}
+		if !st.ScanWatermark().Equal(now.Add(-2 * time.Minute)) {
+			t.Fatalf("ScanWatermark = %s, want safe_head %s", st.ScanWatermark(), now.Add(-2*time.Minute))
+		}
+		fetched, decodeErrs := collectMetrics(t, reader)
+		if fetched != 1 || decodeErrs != 1 {
+			t.Fatalf("metrics fetched=%d decodeErrs=%d, want 1 and 1", fetched, decodeErrs)
+		}
+		if !strings.Contains(logBuf.String(), "failed to decode upstream audit event; skipping malformed record") {
+			t.Fatalf("expected decode warning log, got: %s", logBuf.String())
+		}
+	})
+
+	t.Run("empty or whitespace id bypasses dedup and falls through to Process", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := checkpoint.Open(dir, checkpoint.Fingerprint("eu", "CID_EMPTY_ID"), 1000)
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		st.ForceScanWatermark(now.Add(-5 * time.Minute))
+
+		ts1 := now.Add(-90 * time.Second)
+		ts2 := now.Add(-80 * time.Second)
+		page := []json.RawMessage{
+			rawEventJSON("   ", ts1, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+			rawEventJSON("", ts2, "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		}
+		client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			return onepassword.ListAuditEventsResponse{Results: page, ServerTime: now}, nil
+		}}
+
+		reader := sdkmetric.NewManualReader()
+		metrics, err := telemetry.New(t.Context(), telemetry.Config{Region: "eu", Reader: reader})
+		if err != nil {
+			t.Fatalf("telemetry.New: %v", err)
+		}
+		t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
+
+		sink := &stubLogSink{}
+		p, err := New(Config{
+			Overlap:         5 * time.Minute,
+			LateIndexMargin: 2 * time.Minute,
+			Clock:           func() time.Time { return now },
+		}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, sink, metrics)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		if err := p.PollOnce(t.Context()); err != nil {
+			t.Fatalf("PollOnce: %v", err)
+		}
+		if len(sink.records) != 2 {
+			t.Fatalf("emitted = %d, want 2", len(sink.records))
+		}
+		fetched, decodeErrs := collectMetrics(t, reader)
+		if fetched != 2 || decodeErrs != 0 {
+			t.Fatalf("metrics fetched=%d decodeErrs=%d, want 2 and 0", fetched, decodeErrs)
+		}
+		if !st.LastEventInsertTime().Equal(ts2) {
+			t.Fatalf("LastEventInsertTime = %s, want %s", st.LastEventInsertTime(), ts2)
+		}
+	})
+}
+
+func TestPollerBackfillDedupBeforeProjectionAndDecodeErrors(t *testing.T) {
+	since := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	before := since.Add(2 * time.Minute)
+	page := []json.RawMessage{
+		rawEventJSON("BF_1", since.Add(10*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		// Duplicate of BF_1 with malformed nested payload: must skip before Process (no decode error).
+		json.RawMessage(fmt.Sprintf(`{"id":" BF_1 ","insert_time":%q,"targets":"bad"}`, since.Add(10*time.Second).Format(time.RFC3339Nano))),
+		// First-sight valid header with malformed nested payload: must fail Process, count DecodeErrors, and NOT poison seen.
+		json.RawMessage(fmt.Sprintf(`{"id":"BF_BAD_NESTED","insert_time":%q,"actor":123}`, since.Add(20*time.Second).Format(time.RFC3339Nano))),
+		// Subsequent valid event with the same ID must still be emitted because seen was not poisoned.
+		rawEventJSON("BF_BAD_NESTED", since.Add(25*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		// Whitespace/empty IDs bypass dedup.
+		rawEventJSON("  ", since.Add(30*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+		rawEventJSON("", since.Add(35*time.Second), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+	}
+	client := &stubEventsClient{fn: func(context.Context, onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+		return onepassword.ListAuditEventsResponse{Results: page, ServerTime: before}, nil
+	}}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	sink := &stubLogSink{}
+	p, err := New(Config{CatchupSliceDuration: 10 * time.Minute, Logger: logger}, client,
+		events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), nil, sink, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	summary, err := p.Backfill(t.Context(), since, before, false)
+	if err != nil {
+		t.Fatalf("Backfill: %v", err)
+	}
+	if summary.Fetched != 4 || summary.Emitted != 4 || summary.DecodeErrors != 1 {
+		t.Fatalf("summary = %+v, want Fetched=4 Emitted=4 DecodeErrors=1", summary)
+	}
+	var gotIDs []string
+	for _, rec := range sink.records {
+		gotIDs = append(gotIDs, rec.EventID)
+	}
+	wantIDs := []string{"BF_1", "BF_BAD_NESTED", "", ""}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("emitted IDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	var warnCount int
+	for line := range strings.SplitSeq(strings.TrimSpace(logBuf.String()), "\n") {
+		if line != "" {
+			warnCount++
+		}
+	}
+	if warnCount != 1 {
+		t.Fatalf("warn count = %d (logs=%s), want 1", warnCount, logBuf.String())
+	}
 }

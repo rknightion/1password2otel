@@ -905,3 +905,83 @@ func TestProcessorMetadataCapsAndOnePasswordPriority(t *testing.T) {
 		t.Fatalf("attrBuilder byte cap = %d, exceeds %d", bBytes.bytes, maxMetadataBytes)
 	}
 }
+
+func TestDecodeHeader(t *testing.T) {
+	wantTS := time.Date(2026, 12, 24, 12, 34, 56, 789000000, time.UTC)
+
+	t.Run("valid header with nested fields", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"id": "EVT_HDR_1",
+			"insert_time": "2026-12-24T12:34:56.789Z",
+			"category": "vault-item-usage",
+			"actor": {"type": "service-account", "id": "SA_1"}
+		}`)
+		hdr, err := DecodeHeader(raw)
+		if err != nil {
+			t.Fatalf("DecodeHeader: %v", err)
+		}
+		if hdr.EventID != "EVT_HDR_1" {
+			t.Fatalf("EventID = %q, want EVT_HDR_1", hdr.EventID)
+		}
+		if !hdr.InsertTime.Equal(wantTS) {
+			t.Fatalf("InsertTime = %s, want %s", hdr.InsertTime, wantTS)
+		}
+	})
+
+	t.Run("trims whitespace on id and insert_time", func(t *testing.T) {
+		raw := json.RawMessage(`{"id":"  EVT_TRIM_1 \t ","insert_time":" 2026-12-24T13:34:56.789+01:00 "}`)
+		hdr, err := DecodeHeader(raw)
+		if err != nil {
+			t.Fatalf("DecodeHeader: %v", err)
+		}
+		if hdr.EventID != "EVT_TRIM_1" {
+			t.Fatalf("EventID = %q, want EVT_TRIM_1", hdr.EventID)
+		}
+		if !hdr.InsertTime.Equal(wantTS) {
+			t.Fatalf("InsertTime = %s, want %s", hdr.InsertTime, wantTS)
+		}
+	})
+
+	t.Run("whitespace-only id becomes empty", func(t *testing.T) {
+		raw := json.RawMessage(`{"id":"   ","insert_time":"2026-12-24T12:34:56.789Z"}`)
+		hdr, err := DecodeHeader(raw)
+		if err != nil {
+			t.Fatalf("DecodeHeader: %v", err)
+		}
+		if hdr.EventID != "" {
+			t.Fatalf("EventID = %q, want empty", hdr.EventID)
+		}
+		if !hdr.InsertTime.Equal(wantTS) {
+			t.Fatalf("InsertTime = %s, want %s", hdr.InsertTime, wantTS)
+		}
+	})
+
+	t.Run("missing or invalid insert_time leaves zero time without error", func(t *testing.T) {
+		for _, raw := range []json.RawMessage{
+			json.RawMessage(`{"id":"EVT_NO_TS"}`),
+			json.RawMessage(`{"id":"EVT_EMPTY_TS","insert_time":""}`),
+			json.RawMessage(`{"id":"EVT_BAD_TS","insert_time":"not-a-timestamp"}`),
+		} {
+			hdr, err := DecodeHeader(raw)
+			if err != nil {
+				t.Fatalf("DecodeHeader(%s) unexpected error: %v", raw, err)
+			}
+			if !hdr.InsertTime.IsZero() {
+				t.Fatalf("DecodeHeader(%s) InsertTime = %s, want zero", raw, hdr.InsertTime)
+			}
+		}
+	})
+
+	t.Run("malformed JSON or wrong field types fail", func(t *testing.T) {
+		for _, raw := range []json.RawMessage{
+			json.RawMessage(`{"id":`),
+			json.RawMessage(`"not-an-object"`),
+			json.RawMessage(`{"id":12345,"insert_time":"2026-12-24T12:34:56Z"}`),
+			json.RawMessage(`{"id":"EVT_BAD_TYPE","insert_time":12345}`),
+		} {
+			if _, err := DecodeHeader(raw); err == nil {
+				t.Fatalf("DecodeHeader(%s) expected error, got nil", raw)
+			}
+		}
+	})
+}
