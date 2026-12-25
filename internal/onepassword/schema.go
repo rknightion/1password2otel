@@ -3,7 +3,6 @@ package onepassword
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -813,14 +812,4 @@ func classifyOrder(timestamps []string) string {
 	default:
 		return "mixed"
 	}
-}
-
-// SortedFieldPaths returns all observed structural paths in deterministic order.
-func (s RedactedSchemaSummary) SortedFieldPaths() []string {
-	paths := make([]string, 0, len(s.FieldTypes))
-	for p := range s.FieldTypes {
-		paths = append(paths, p)
-	}
-	slices.Sort(paths)
-	return paths
 }

@@ -287,15 +287,14 @@ type Catalog interface {
 
 // LogRecord is the OTLP-ready audit log envelope produced by Processor.
 type LogRecord struct {
-	EventID          string
-	Timestamp        time.Time
-	ObservedTime     time.Time
-	TimestampClamped bool
-	EventName        string
-	SeverityNumber   int32
-	SeverityText     string
-	Body             string
-	Attributes       []Attr
+	EventID        string
+	Timestamp      time.Time
+	ObservedTime   time.Time
+	EventName      string
+	SeverityNumber int32
+	SeverityText   string
+	Body           string
+	Attributes     []Attr
 
 	// Bounded metric classification labels.
 	Category        string
