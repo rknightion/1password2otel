@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.4.1](https://github.com/rknightion/1password2otel/compare/v0.4.0...v0.4.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **poller:** log and surface checkpoint save failure after export error ([#157](https://github.com/rknightion/1password2otel/issues/157)) ([945b3cc](https://github.com/rknightion/1password2otel/commit/945b3cc43b1881382d4fd8cb454c150d6abac4d7))
+* **telemetry:** fail fast on invalid OTLP metrics TLS environment variables ([#160](https://github.com/rknightion/1password2otel/issues/160)) ([9949399](https://github.com/rknightion/1password2otel/commit/9949399b8d31aa974951ac75b88f6f034a1d7459))
+
+
+### Performance
+
+* **poller:** deduplicate events by header before full projection ([#162](https://github.com/rknightion/1password2otel/issues/162)) ([3cea67b](https://github.com/rknightion/1password2otel/commit/3cea67b293ea522eb7254154bdf359411a2a4343))
+
+
+### Refactoring
+
+* remove unused SortedFieldPaths and LogRecord.TimestampClamped ([#156](https://github.com/rknightion/1password2otel/issues/156)) ([5871789](https://github.com/rknightion/1password2otel/commit/587178982f03e345ae12820c05ea9ce464da9aa0))
+
 ## [0.4.0](https://github.com/rknightion/1password2otel/compare/v0.3.2...v0.4.0) (2026-12-24)
 
 
