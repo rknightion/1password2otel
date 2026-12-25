@@ -193,14 +193,14 @@ func TestProcessorScopedModeAndStripPIIZeroCanaryLeak(t *testing.T) {
 	if !dec.Admitted || dec.Record == nil {
 		t.Fatalf("expected shared E vault admitted, got %+v", dec)
 	}
-	if !dec.Record.TimestampClamped || !dec.Record.Timestamp.Equal(observed.Add(-time.Hour)) {
-		t.Fatalf("expected timestamp clamped to observed-1h, got ts=%s clamped=%v", dec.Record.Timestamp, dec.Record.TimestampClamped)
+	attrs := attrMap(dec.Record.Attributes)
+	if attrs["onepassword.timestamp_clamped"] != "true" || !dec.Record.Timestamp.Equal(observed.Add(-time.Hour)) {
+		t.Fatalf("expected timestamp clamped to observed-1h with onepassword.timestamp_clamped=true, got ts=%s attr=%q", dec.Record.Timestamp, attrs["onepassword.timestamp_clamped"])
 	}
 	if dec.Record.SeverityNumber != SeverityError {
 		t.Fatalf("severity = %d, want ERROR (%d)", dec.Record.SeverityNumber, SeverityError)
 	}
 
-	attrs := attrMap(dec.Record.Attributes)
 	wantHMAC := HMACActorID(hmacKey, "HUMAN_RAW_UUID_123")
 	if attrs["onepassword.actor.id"] != wantHMAC {
 		t.Fatalf("actor.id in hmac mode = %q, want %q", attrs["onepassword.actor.id"], wantHMAC)
