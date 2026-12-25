@@ -332,7 +332,13 @@ func (p *Poller) pollSlice(ctx context.Context, wm time.Time, sliceEnd *time.Tim
 		if err != nil {
 			// Persist any dedup entries from batches already ACKed before the failure,
 			// without advancing scan_watermark.
-			_ = p.store.Save()
+			if saveErr := p.store.Save(); saveErr != nil {
+				p.logger.Warn("failed to persist dedup state after export failure; acknowledged records may replay on restart",
+					"error", saveErr.Error(),
+				)
+				p.metrics.RecordCollectorError(ctx, telemetry.CollectorAuditEvents, telemetry.ErrorType(saveErr))
+				return errors.Join(err, fmt.Errorf("poller: save checkpoint after export error: %w", saveErr))
+			}
 			return err
 		}
 
