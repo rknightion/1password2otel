@@ -4,9 +4,16 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -358,4 +365,153 @@ otlp:
 	if string(report["config_valid"]) != "true" || report["state_checked"] != nil || report["otlp_checked"] != nil {
 		t.Fatalf("unexpected offline report: %s", stdout.String())
 	}
+}
+
+func clearCheckTLSEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"OTEL_EXPORTER_OTLP_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_CLIENT_KEY",
+		"OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY",
+		"OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func writeSyntheticKeyPair(t *testing.T, dir, prefix string) (certPath, keyPath string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "synthetic-" + prefix},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath = filepath.Join(dir, prefix+".crt")
+	keyPath = filepath.Join(dir, prefix+".key")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+func TestLiveCheckMetricsTLSValidation(t *testing.T) {
+	dir := t.TempDir()
+	certA, keyA := writeSyntheticKeyPair(t, dir, "a")
+	_, keyB := writeSyntheticKeyPair(t, dir, "b")
+	invalidPEM := filepath.Join(dir, "invalid.pem")
+	if err := os.WriteFile(invalidPEM, []byte("not pem data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.pem")
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/oauth/token":
+			_, _ = w.Write([]byte(`{"access_token":"synthetic-token","expires_in":900,"scope":"audit-events.view"}`))
+		case "GET /v3/accounts/-/audit-events":
+			w.Header().Set("RateLimit-Limit", "600")
+			w.Header().Set("RateLimit-Remaining", "599")
+			_, _ = w.Write([]byte(`{"results":[],"next_page_token":""}`))
+		case "POST /v1/logs":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfgPath := liveCheckConfig(t, srv.URL)
+
+	for _, tc := range []struct {
+		name     string
+		envs     map[string]string
+		wantText string
+	}{
+		{
+			name:     "missing_ca_file",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE": missing},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+		},
+		{
+			name:     "invalid_ca_pem",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE": invalidPEM},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+		},
+		{
+			name:     "half_set_metrics_cert_only",
+			envs:     map[string]string{"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE": certA},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		},
+		{
+			name: "half_set_metrics_key_over_generic",
+			envs: map[string]string{
+				"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": certA,
+				"OTEL_EXPORTER_OTLP_CLIENT_KEY":         keyA,
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY": keyA,
+			},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
+		},
+		{
+			name: "mismatched_client_keypair",
+			envs: map[string]string{
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE": certA,
+				"OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY":         keyB,
+			},
+			wantText: "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearCheckTLSEnv(t)
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+			hits.Store(0)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var stdout, stderr bytes.Buffer
+			code := run(ctx, []string{"check", "--live", "--config", cfgPath}, &stdout, &stderr, func(string) (string, bool) { return "synthetic-input", true })
+			if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.wantText) {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q; want exit 1 and %q", code, stdout.String(), stderr.String(), tc.wantText)
+			}
+			if hits.Load() != 0 {
+				t.Fatalf("live check made %d HTTP requests before failing metrics TLS validation", hits.Load())
+			}
+		})
+	}
+
+	t.Run("offline_ignores_invalid_metrics_tls", func(t *testing.T) {
+		clearCheckTLSEnv(t)
+		t.Setenv("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE", missing)
+
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"check", "--config", cfgPath}, &stdout, &stderr, func(string) (string, bool) { return "", false })
+		if code != 0 || stderr.Len() != 0 {
+			t.Fatalf("offline check exit = %d, stderr = %s", code, stderr.String())
+		}
+	})
 }
