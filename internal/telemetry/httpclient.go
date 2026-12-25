@@ -24,33 +24,14 @@ func WithoutRedirects(hc *http.Client) *http.Client {
 	return &c
 }
 
-// metricsTransport applies the OTLP TLS environment variables, which the
-// metrics exporter ignores when it is given an HTTP client. It returns nil
-// (the default transport) when none are set.
-func metricsTransport() http.RoundTripper {
-	cfg := &tls.Config{} //nolint:gosec // Go's default minimum version, as the exporter uses.
-	// Later prefixes win. Unusable files are skipped here because the
-	// exporter still reads the same variables and logs the error.
-	for _, prefix := range []string{"OTEL_EXPORTER_OTLP_", "OTEL_EXPORTER_OTLP_METRICS_"} {
-		env := func(name string) string { return strings.TrimSpace(os.Getenv(prefix + name)) }
-		if path := env("CERTIFICATE"); path != "" {
-			pool := x509.NewCertPool()
-			if pem, err := os.ReadFile(path); err == nil && pool.AppendCertsFromPEM(pem) { //nolint:gosec // Operator-supplied path.
-				cfg.RootCAs = pool
-			}
-		}
-		if certPath, keyPath := env("CLIENT_CERTIFICATE"), env("CLIENT_KEY"); certPath != "" && keyPath != "" {
-			if cert, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
-				cfg.Certificates = []tls.Certificate{cert}
-			}
-		}
-	}
-	if cfg.RootCAs == nil && cfg.Certificates == nil {
-		return nil
-	}
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.TLSClientConfig = cfg
-	return t
+// MetricsTransport builds an HTTP transport configured from OTLP TLS environment
+// variables for metrics export. Signal-specific OTEL_EXPORTER_OTLP_METRICS_*
+// variables override the generic OTEL_EXPORTER_OTLP_* variables. It returns
+// (nil, nil) when none are set. Half-set client keypairs and unreadable or
+// invalid certificate files return an error so startup and live preflight fail
+// fast.
+func MetricsTransport() (http.RoundTripper, error) {
+	return signalTransport("METRICS", os.LookupEnv)
 }
 
 // LogsTransport builds an HTTP transport configured from OTLP TLS environment
@@ -59,10 +40,10 @@ func metricsTransport() http.RoundTripper {
 // when none are set. Half-set client keypairs and unreadable or invalid
 // certificate files return an error.
 func LogsTransport() (http.RoundTripper, error) {
-	return logsTransport(os.LookupEnv)
+	return signalTransport("LOGS", os.LookupEnv)
 }
 
-func logsTransport(lookupEnv func(string) (string, bool)) (http.RoundTripper, error) {
+func signalTransport(signal string, lookupEnv func(string) (string, bool)) (http.RoundTripper, error) {
 	env := func(key string) string {
 		v, ok := lookupEnv(key)
 		if !ok {
@@ -71,8 +52,8 @@ func logsTransport(lookupEnv func(string) (string, bool)) (http.RoundTripper, er
 		return strings.TrimSpace(v)
 	}
 
-	caVar, caPath := resolveTLSVar(env, "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", "OTEL_EXPORTER_OTLP_CERTIFICATE")
-	certVar, certPath, keyVar, keyPath, err := resolveClientKeyPairVars(env)
+	caVar, caPath := resolveTLSVar(env, "OTEL_EXPORTER_OTLP_"+signal+"_CERTIFICATE", "OTEL_EXPORTER_OTLP_CERTIFICATE")
+	certVar, certPath, keyVar, keyPath, err := resolveClientKeyPairVars(signal, env)
 	if err != nil {
 		return nil, err
 	}
@@ -131,20 +112,20 @@ func resolveTLSVar(env func(string) string, primary, fallback string) (name, val
 // resolveClientKeyPairVars resolves client cert and key as a signal-specific or
 // generic pair (matching the OTel Go SDK's pair-level precedence) so a partial
 // signal override cannot silently pair with a generic key or cert.
-func resolveClientKeyPairVars(env func(string) string) (certVar, certPath, keyVar, keyPath string, err error) {
+func resolveClientKeyPairVars(signal string, env func(string) string) (certVar, certPath, keyVar, keyPath string, err error) {
 	const (
-		logsCertVar = "OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE"
-		logsKeyVar  = "OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY"
-		genCertVar  = "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE"
-		genKeyVar   = "OTEL_EXPORTER_OTLP_CLIENT_KEY"
+		genCertVar = "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE"
+		genKeyVar  = "OTEL_EXPORTER_OTLP_CLIENT_KEY"
 	)
+	sigCertVar := "OTEL_EXPORTER_OTLP_" + signal + "_CLIENT_CERTIFICATE"
+	sigKeyVar := "OTEL_EXPORTER_OTLP_" + signal + "_CLIENT_KEY"
 
-	logsCert, logsKey := env(logsCertVar), env(logsKeyVar)
-	if logsCert != "" || logsKey != "" {
-		if logsCert == "" || logsKey == "" {
-			return "", "", "", "", fmt.Errorf("telemetry: %s and %s must both be set", logsCertVar, logsKeyVar)
+	sigCert, sigKey := env(sigCertVar), env(sigKeyVar)
+	if sigCert != "" || sigKey != "" {
+		if sigCert == "" || sigKey == "" {
+			return "", "", "", "", fmt.Errorf("telemetry: %s and %s must both be set", sigCertVar, sigKeyVar)
 		}
-		return logsCertVar, logsCert, logsKeyVar, logsKey, nil
+		return sigCertVar, sigCert, sigKeyVar, sigKey, nil
 	}
 
 	genCert, genKey := env(genCertVar), env(genKeyVar)

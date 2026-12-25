@@ -171,8 +171,8 @@ type CheckReport struct {
 }
 
 // CheckConfig validates cfgPath offline and optionally performs a read-only
-// live connectivity, state directory, checkpoint, and OTLP logs preflight check
-// without acquiring checkpoint.lock.
+// live connectivity, state directory, checkpoint, and OTLP preflight check
+// (including metrics TLS configuration) without acquiring checkpoint.lock.
 func CheckConfig(
 	ctx context.Context,
 	cfgPath string,
@@ -228,6 +228,9 @@ func CheckConfig(
 		Version:     build.Version,
 	})
 	if err != nil {
+		return CheckReport{}, err
+	}
+	if _, err := telemetry.MetricsTransport(); err != nil {
 		return CheckReport{}, err
 	}
 
