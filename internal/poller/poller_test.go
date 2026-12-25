@@ -967,6 +967,139 @@ func (s *partialFailLogSink) ExportBatch(_ context.Context, records []*events.Lo
 	return otlp.ExportResult{Accepted: records[:1]}, s.failErr
 }
 
+func TestPollOnceSurfacesCheckpointSaveErrorAfterExportFailure(t *testing.T) {
+	dir := t.TempDir()
+	fp := checkpoint.Fingerprint("eu", "CID_SAVE_FAIL")
+	st, err := checkpoint.Open(dir, fp, 1000)
+	if err != nil {
+		t.Fatalf("checkpoint.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o700)
+		_ = st.Close()
+	})
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	wm0 := now.Add(-10 * time.Minute)
+	st.ForceScanWatermark(wm0)
+	if err := st.Save(); err != nil {
+		t.Fatalf("initial Save: %v", err)
+	}
+
+	// Make state directory read-only so Save() fails when persisting post-export dedup.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod 0o500: %v", err)
+	}
+
+	client := &stubEventsClient{
+		fn: func(_ context.Context, _ onepassword.ListAuditEventsRequest) (onepassword.ListAuditEventsResponse, error) {
+			return onepassword.ListAuditEventsResponse{
+				Results: []json.RawMessage{
+					rawEventJSON("EVT_ACKED", now.Add(-4*time.Minute), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+					rawEventJSON("EVT_FAILED", now.Add(-3*time.Minute), "vault-item-usage", "vault-item.fetch", "V_AUTO", "U"),
+				},
+				ServerTime: now,
+			}, nil
+		},
+	}
+
+	exportErr := fmt.Errorf("otlp export: %w", context.DeadlineExceeded)
+	partialSink := &partialFailLogSink{failErr: exportErr}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	reader := sdkmetric.NewManualReader()
+	metrics, err := telemetry.New(t.Context(), telemetry.Config{Region: "eu", Reader: reader})
+	if err != nil {
+		t.Fatalf("telemetry.New: %v", err)
+	}
+	t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
+
+	p, err := New(Config{
+		Interval:             time.Minute,
+		Overlap:              5 * time.Minute,
+		LateIndexMargin:      2 * time.Minute,
+		MaxPageSize:          100,
+		MaxPagesPerSlice:     10,
+		CatchupSliceDuration: time.Hour,
+		Clock:                func() time.Time { return now },
+		Logger:               logger,
+	}, client, events.NewProcessor(events.ProcessorConfig{Mode: "tenant"}), st, partialSink, metrics)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	err = p.PollOnce(t.Context())
+	if err == nil {
+		t.Fatalf("expected PollOnce to fail")
+	}
+	if !errors.Is(err, exportErr) {
+		t.Fatalf("PollOnce error = %v, want underlying export error %v", err, exportErr)
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("PollOnce error = %v, want checkpoint save permission error surfaced", err)
+	}
+	if !st.ScanWatermark().Equal(wm0) {
+		t.Fatalf("ScanWatermark advanced on export failure: got %s, want %s", st.ScanWatermark(), wm0)
+	}
+
+	var warnFound bool
+	for line := range strings.SplitSeq(strings.TrimSpace(logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+			Error string `json:"error"`
+		}
+		if uErr := json.Unmarshal([]byte(line), &entry); uErr != nil {
+			t.Fatalf("unmarshal log line %q: %v", line, uErr)
+		}
+		if entry.Level == "WARN" &&
+			strings.Contains(strings.ToLower(entry.Msg), "dedup") &&
+			strings.Contains(strings.ToLower(entry.Msg), "replay") &&
+			entry.Error != "" {
+			warnFound = true
+		}
+	}
+	if !warnFound {
+		t.Fatalf("expected WARN log about dedup save failure and replay risk, got: %s", logBuf.String())
+	}
+
+	var rm metricdata.ResourceMetrics
+	if cErr := reader.Collect(t.Context(), &rm); cErr != nil {
+		t.Fatalf("Collect: %v", cErr)
+	}
+	errByType := map[string]int64{}
+	var durationTimeoutCount uint64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch m.Name {
+			case semconv.IoM7kniExporterCollectorErrorsName:
+				for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					et, _ := dp.Attributes.Value("error.type")
+					errByType[et.AsString()] += dp.Value
+				}
+			case semconv.IoM7kniExporterCollectorDurationName:
+				for _, dp := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+					et, _ := dp.Attributes.Value("error.type")
+					if et.AsString() == telemetry.ErrorTypeTimeout {
+						durationTimeoutCount += dp.Count
+					}
+				}
+			}
+		}
+	}
+	if durationTimeoutCount != 1 {
+		t.Fatalf("collector duration timeout count = %d, want 1", durationTimeoutCount)
+	}
+	if errByType[telemetry.ErrorTypeTimeout] != 1 || errByType[telemetry.ErrorTypeOther] != 1 {
+		t.Fatalf("collector errors by type = %v, want timeout=1 _OTHER=1", errByType)
+	}
+}
+
 func TestBackfillDryRun(t *testing.T) {
 	since := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	before := since.Add(2 * time.Minute)
