@@ -415,6 +415,22 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 	excludedItems := make([]dedupItem, 0)
 
 	for _, raw := range rawResults {
+		hdr, err := events.DecodeHeader(raw)
+		if err != nil {
+			p.logger.Warn("failed to decode upstream audit event; skipping malformed record", "error", err.Error())
+			p.metrics.RecordCollectorError(ctx, telemetry.CollectorAuditEvents, telemetry.ErrorTypeDecode)
+			continue
+		}
+
+		// Overlap deduplication applies to BOTH admitted and excluded events so
+		// events.fetched and events.excluded count each raw event once.
+		if hdr.EventID != "" && p.store.Has(hdr.EventID) {
+			if hdr.InsertTime.After(maxInsert) {
+				maxInsert = hdr.InsertTime
+			}
+			continue
+		}
+
 		dec, err := p.processor.Process(raw, observed)
 		if err != nil {
 			p.logger.Warn("failed to decode upstream audit event; skipping malformed record", "error", err.Error())
@@ -423,12 +439,6 @@ func (p *Poller) processAndExportPage(ctx context.Context, rawResults []json.Raw
 		}
 		if dec.InsertTime.After(maxInsert) {
 			maxInsert = dec.InsertTime
-		}
-
-		// Overlap deduplication applies to BOTH admitted and excluded events so
-		// events.fetched and events.excluded count each raw event once.
-		if dec.EventID != "" && p.store.Has(dec.EventID) {
-			continue
 		}
 
 		p.metrics.RecordEventFetched(ctx, dec.MetricCat)
@@ -598,6 +608,17 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time, dryRun b
 			observed := p.clock().UTC()
 			admitted := make([]*events.LogRecord, 0, len(resp.Results))
 			for _, raw := range resp.Results {
+				hdr, hdrErr := events.DecodeHeader(raw)
+				if hdrErr != nil {
+					p.logger.Warn("failed to decode upstream audit event; skipping malformed record", "error", hdrErr.Error())
+					summary.DecodeErrors++
+					continue
+				}
+				if hdr.EventID != "" {
+					if _, dup := seen[hdr.EventID]; dup {
+						continue
+					}
+				}
 				dec, decErr := p.processor.Process(raw, observed)
 				if decErr != nil {
 					p.logger.Warn("failed to decode upstream audit event; skipping malformed record", "error", decErr.Error())
@@ -605,9 +626,6 @@ func (p *Poller) Backfill(ctx context.Context, since, before time.Time, dryRun b
 					continue
 				}
 				if dec.EventID != "" {
-					if _, dup := seen[dec.EventID]; dup {
-						continue
-					}
 					seen[dec.EventID] = struct{}{}
 				}
 				summary.Fetched++

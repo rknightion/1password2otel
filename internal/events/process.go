@@ -94,6 +94,31 @@ func NewProcessor(cfg ProcessorConfig) *Processor {
 	}
 }
 
+// EventHeader holds the event identity and insertion timestamp extracted before
+// full event decoding and projection.
+type EventHeader struct {
+	EventID    string
+	InsertTime time.Time
+}
+
+// DecodeHeader extracts the event ID and insertion timestamp from one raw
+// Events API v3 JSON record so callers can check deduplication state before
+// full decoding and projection.
+func DecodeHeader(raw json.RawMessage) (EventHeader, error) {
+	var wire struct {
+		ID         string `json:"id"`
+		InsertTime string `json:"insert_time"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return EventHeader{}, fmt.Errorf("events: decode event header: %w", err)
+	}
+	insertTime, _ := parseRFC3339(wire.InsertTime)
+	return EventHeader{
+		EventID:    strings.TrimSpace(wire.ID),
+		InsertTime: insertTime,
+	}, nil
+}
+
 // Process decodes one raw Events API v3 JSON record, applies scope and privacy
 // rules, and returns either an exclusion decision or a ready-to-export LogRecord.
 func (p *Processor) Process(raw json.RawMessage, observedAt time.Time) (Decision, error) {
