@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/rknightion/1password2otel/compare/v0.4.1...v0.4.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **events:** retain v3 linked account, device name, and sign-in firewall fields with strict isolation ([#170](https://github.com/rknightion/1password2otel/issues/170)) ([4d498ce](https://github.com/rknightion/1password2otel/commit/4d498cefd8363142c1262aeffd63378c0f13e9d9))
+
 ## [0.4.1](https://github.com/rknightion/1password2otel/compare/v0.4.0...v0.4.1) (2026-12-25)
 
 
