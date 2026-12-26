@@ -595,6 +595,16 @@ var knownFieldKeysByParent = map[string]map[string]struct{}{
 	),
 }
 
+// KnownFieldKeysByParent returns a sorted defensive copy of the documented
+// Events API v3 JSON object keys grouped by parent JSON path.
+func KnownFieldKeysByParent() map[string][]string {
+	out := make(map[string][]string, len(knownFieldKeysByParent))
+	for parent, keys := range knownFieldKeysByParent {
+		out[parent] = sortedKeys(keys)
+	}
+	return out
+}
+
 // SummarizeRedactedSchema inspects raw Events API v3 event JSON objects and
 // returns a strictly redacted structural summary. Only documented field keys,
 // target types, and enum values from the pinned Events API v3 specification

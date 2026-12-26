@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rknightion/1password2otel/internal/onepassword"
 	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 )
 
@@ -984,4 +986,300 @@ func TestDecodeHeader(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestProcessorV3MissingWireFieldsAndStrictIsolation(t *testing.T) {
+	observed := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	signInAndLinkedAccountRaw := json.RawMessage(`{
+		"id": "EVT_V3_SIGNIN_1",
+		"create_time": "2026-12-26T11:59:00Z",
+		"insert_time": "2026-12-26T11:59:05Z",
+		"category": "sign-in",
+		"action": "sign-in.evaluate",
+		"actor": {
+			"type": "oauth-app",
+			"id": "OAUTH_APP_SYNTH_1",
+			"linked_account": {
+				"domain": "example.1password.com",
+				"id": "ACCT_LINKED_1",
+				"name": "Example Org",
+				"state": "A",
+				"state_description": "active",
+				"type": "B",
+				"type_description": "business"
+			}
+		},
+		"context": {"origin": "API"},
+		"targets": [
+			{
+				"type": "sign-in",
+				"id": "",
+				"sign_in": {
+					"stage": "mfa",
+					"firewall_rule_type": "ip-allowlist",
+					"firewall_rule_value": "203.0.113.0/24"
+				}
+			}
+		],
+		"outcome": {"result": "failure", "reason": "firewall-blocked"}
+	}`)
+
+	deviceTargetRaw := json.RawMessage(`{
+		"id": "EVT_V3_DEVICE_1",
+		"create_time": "2026-12-26T11:59:10Z",
+		"insert_time": "2026-12-26T11:59:15Z",
+		"category": "device",
+		"action": "device.update",
+		"actor": {"type": "user", "id": "USR_SYNTH_1", "name": "Synthetic User"},
+		"context": {"origin": "Admin Console"},
+		"targets": [
+			{
+				"type": "device",
+				"id": "DEV_TGT_1",
+				"device": {
+					"id": "DEV_TGT_1",
+					"model": "Workstation1,1",
+					"name": "workstation-alpha"
+				}
+			}
+		],
+		"outcome": {"result": "success"}
+	}`)
+
+	t.Run("full mode retains linked_account descriptions, sign_in firewall fields, and device target name", func(t *testing.T) {
+		proc := NewProcessor(ProcessorConfig{
+			Mode:            "tenant",
+			IgnoreSelfOAuth: true,
+			StripPII:        false,
+			ActorIDMode:     "raw",
+		})
+
+		decSignIn, err := proc.Process(signInAndLinkedAccountRaw, observed)
+		if err != nil {
+			t.Fatalf("Process signInAndLinkedAccountRaw: %v", err)
+		}
+		if !decSignIn.Admitted || decSignIn.Record == nil {
+			t.Fatalf("expected admitted sign-in event, got %+v", decSignIn)
+		}
+
+		var bodySignIn map[string]any
+		if err := json.Unmarshal([]byte(decSignIn.Record.Body), &bodySignIn); err != nil {
+			t.Fatalf("unmarshal full sign-in body: %v", err)
+		}
+		actor, _ := bodySignIn["actor"].(map[string]any)
+		linked, _ := actor["linked_account"].(map[string]any)
+		if linked["state_description"] != "active" {
+			t.Errorf("actor.linked_account.state_description = %v, want %q", linked["state_description"], "active")
+		}
+		if linked["type_description"] != "business" {
+			t.Errorf("actor.linked_account.type_description = %v, want %q", linked["type_description"], "business")
+		}
+
+		targets, _ := bodySignIn["targets"].([]any)
+		if len(targets) != 1 {
+			t.Fatalf("targets length = %d, want 1", len(targets))
+		}
+		firstTarget, _ := targets[0].(map[string]any)
+		signIn, _ := firstTarget["sign_in"].(map[string]any)
+		if signIn["firewall_rule_type"] != "ip-allowlist" {
+			t.Errorf("targets[0].sign_in.firewall_rule_type = %v, want %q", signIn["firewall_rule_type"], "ip-allowlist")
+		}
+		if signIn["firewall_rule_value"] != "203.0.113.0/24" {
+			t.Errorf("targets[0].sign_in.firewall_rule_value = %v, want %q", signIn["firewall_rule_value"], "203.0.113.0/24")
+		}
+
+		decDevice, err := proc.Process(deviceTargetRaw, observed)
+		if err != nil {
+			t.Fatalf("Process deviceTargetRaw: %v", err)
+		}
+		if !decDevice.Admitted || decDevice.Record == nil {
+			t.Fatalf("expected admitted device event, got %+v", decDevice)
+		}
+
+		var bodyDevice map[string]any
+		if err := json.Unmarshal([]byte(decDevice.Record.Body), &bodyDevice); err != nil {
+			t.Fatalf("unmarshal full device body: %v", err)
+		}
+		devTargets, _ := bodyDevice["targets"].([]any)
+		if len(devTargets) != 1 {
+			t.Fatalf("device targets length = %d, want 1", len(devTargets))
+		}
+		devTarget0, _ := devTargets[0].(map[string]any)
+		devObj, _ := devTarget0["device"].(map[string]any)
+		if devObj["name"] != "workstation-alpha" {
+			t.Errorf("targets[0].device.name = %v, want %q", devObj["name"], "workstation-alpha")
+		}
+
+		attrs := attrMap(decDevice.Record.Attributes)
+		if attrs["onepassword.target.name"] != "workstation-alpha" {
+			t.Errorf("onepassword.target.name = %q, want %q", attrs["onepassword.target.name"], "workstation-alpha")
+		}
+		if attrs["onepassword.target.device_model"] != "Workstation1,1" {
+			t.Errorf("onepassword.target.device_model = %q, want %q", attrs["onepassword.target.device_model"], "Workstation1,1")
+		}
+	})
+
+	t.Run("strict mode omits firewall_rule_type, firewall_rule_value, linked_account, and device name while keeping sign_in stage", func(t *testing.T) {
+		proc := NewProcessor(ProcessorConfig{
+			Mode:            "tenant",
+			IgnoreSelfOAuth: true,
+			StripPII:        true,
+			ActorIDMode:     "omit",
+		})
+
+		for _, tc := range []struct {
+			name     string
+			raw      json.RawMessage
+			wantAttr map[string]string
+			canaries []string
+		}{
+			{
+				name: "sign-in firewall rule values stripped",
+				raw:  signInAndLinkedAccountRaw,
+				wantAttr: map[string]string{
+					"onepassword.sign_in.stage": "mfa",
+				},
+				canaries: []string{
+					"ip-allowlist",
+					"203.0.113.0/24",
+					"firewall_rule_type",
+					"firewall_rule_value",
+					"example.1password.com",
+					"Example Org",
+					"ACCT_LINKED_1",
+				},
+			},
+			{
+				name: "device target name and model stripped",
+				raw:  deviceTargetRaw,
+				canaries: []string{
+					"workstation-alpha",
+					"Workstation1,1",
+					"DEV_TGT_1",
+					"Synthetic User",
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dec, err := proc.Process(tc.raw, observed)
+				if err != nil {
+					t.Fatalf("Process: %v", err)
+				}
+				if !dec.Admitted || dec.Record == nil {
+					t.Fatalf("expected admitted event, got %+v", dec)
+				}
+				attrs := attrMap(dec.Record.Attributes)
+				for k, wantVal := range tc.wantAttr {
+					if attrs[k] != wantVal {
+						t.Errorf("%s = %q, want %q", k, attrs[k], wantVal)
+					}
+				}
+				var dump strings.Builder
+				dump.WriteString(dec.Record.Body)
+				for _, a := range dec.Record.Attributes {
+					dump.WriteString(" ")
+					dump.WriteString(a.Key)
+					dump.WriteString("=")
+					dump.WriteString(a.Value)
+				}
+				out := dump.String()
+				for _, c := range tc.canaries {
+					if strings.Contains(out, c) {
+						t.Errorf("strict mode leaked canary %q in %s", c, out)
+					}
+				}
+			})
+		}
+	})
+}
+
+func collectStructJSONTags(t reflect.Type, parentPath string, out map[string]map[string]struct{}) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return
+	}
+	if out[parentPath] == nil {
+		out[parentPath] = make(map[string]struct{})
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if name == "" {
+			if f.Anonymous {
+				collectStructJSONTags(f.Type, parentPath, out)
+				continue
+			}
+			name = f.Name
+		}
+		out[parentPath][name] = struct{}{}
+
+		childPath := name
+		if parentPath != "" {
+			childPath = parentPath + "." + name
+		}
+		ft := f.Type
+		for ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		switch ft.Kind() {
+		case reflect.Slice:
+			if ft.Elem().Kind() == reflect.Uint8 {
+				continue
+			}
+			elem := ft.Elem()
+			for elem.Kind() == reflect.Pointer {
+				elem = elem.Elem()
+			}
+			if elem.Kind() == reflect.Struct {
+				collectStructJSONTags(elem, childPath+"[]", out)
+			}
+		case reflect.Struct:
+			if ft != reflect.TypeFor[time.Time]() {
+				collectStructJSONTags(ft, childPath, out)
+			}
+		}
+	}
+}
+
+func TestFullEventJSONTagsMatchKnownFieldKeys(t *testing.T) {
+	actual := make(map[string]map[string]struct{})
+	collectStructJSONTags(reflect.TypeFor[FullEvent](), "", actual)
+
+	known := onepassword.KnownFieldKeysByParent()
+	if len(known) == 0 {
+		t.Fatal("KnownFieldKeysByParent returned empty map")
+	}
+	for parent, wantKeys := range known {
+		gotKeys, ok := actual[parent]
+		if !ok {
+			t.Errorf("knownFieldKeysByParent parent %q has no matching struct in FullEvent", parent)
+			continue
+		}
+		for _, key := range wantKeys {
+			if _, exists := gotKeys[key]; !exists {
+				t.Errorf("knownFieldKeysByParent[%q] key %q has no matching JSON tag in FullEvent", parent, key)
+			}
+		}
+	}
+
+	// Strict structural decode must keep targets[].sign_in limited to stage so
+	// firewall rule values are never decoded into Go memory when strip_pii is enabled.
+	strictTags := make(map[string]map[string]struct{})
+	collectStructJSONTags(reflect.TypeFor[strictRawEvent](), "", strictTags)
+	strictSignInKeys := strictTags["targets[].sign_in"]
+	if len(strictSignInKeys) != 1 {
+		t.Fatalf("strictRawEvent targets[].sign_in JSON tags = %v, want only stage", strictSignInKeys)
+	}
+	if _, ok := strictSignInKeys["stage"]; !ok {
+		t.Fatalf("strictRawEvent targets[].sign_in missing stage tag: %v", strictSignInKeys)
+	}
 }
