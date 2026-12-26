@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rknightion/1password2otel/internal/onepassword"
 	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 )
 
@@ -1190,4 +1192,94 @@ func TestProcessorV3MissingWireFieldsAndStrictIsolation(t *testing.T) {
 			})
 		}
 	})
+}
+
+func collectStructJSONTags(t reflect.Type, parentPath string, out map[string]map[string]struct{}) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return
+	}
+	if out[parentPath] == nil {
+		out[parentPath] = make(map[string]struct{})
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if name == "" {
+			if f.Anonymous {
+				collectStructJSONTags(f.Type, parentPath, out)
+				continue
+			}
+			name = f.Name
+		}
+		out[parentPath][name] = struct{}{}
+
+		childPath := name
+		if parentPath != "" {
+			childPath = parentPath + "." + name
+		}
+		ft := f.Type
+		for ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		switch ft.Kind() {
+		case reflect.Slice:
+			if ft.Elem().Kind() == reflect.Uint8 {
+				continue
+			}
+			elem := ft.Elem()
+			for elem.Kind() == reflect.Pointer {
+				elem = elem.Elem()
+			}
+			if elem.Kind() == reflect.Struct {
+				collectStructJSONTags(elem, childPath+"[]", out)
+			}
+		case reflect.Struct:
+			if ft != reflect.TypeFor[time.Time]() {
+				collectStructJSONTags(ft, childPath, out)
+			}
+		}
+	}
+}
+
+func TestFullEventJSONTagsMatchKnownFieldKeys(t *testing.T) {
+	actual := make(map[string]map[string]struct{})
+	collectStructJSONTags(reflect.TypeFor[FullEvent](), "", actual)
+
+	known := onepassword.KnownFieldKeysByParent()
+	if len(known) == 0 {
+		t.Fatal("KnownFieldKeysByParent returned empty map")
+	}
+	for parent, wantKeys := range known {
+		gotKeys, ok := actual[parent]
+		if !ok {
+			t.Errorf("knownFieldKeysByParent parent %q has no matching struct in FullEvent", parent)
+			continue
+		}
+		for _, key := range wantKeys {
+			if _, exists := gotKeys[key]; !exists {
+				t.Errorf("knownFieldKeysByParent[%q] key %q has no matching JSON tag in FullEvent", parent, key)
+			}
+		}
+	}
+
+	// Strict structural decode must keep targets[].sign_in limited to stage so
+	// firewall rule values are never decoded into Go memory when strip_pii is enabled.
+	strictTags := make(map[string]map[string]struct{})
+	collectStructJSONTags(reflect.TypeFor[strictRawEvent](), "", strictTags)
+	strictSignInKeys := strictTags["targets[].sign_in"]
+	if len(strictSignInKeys) != 1 {
+		t.Fatalf("strictRawEvent targets[].sign_in JSON tags = %v, want only stage", strictSignInKeys)
+	}
+	if _, ok := strictSignInKeys["stage"]; !ok {
+		t.Fatalf("strictRawEvent targets[].sign_in missing stage tag: %v", strictSignInKeys)
+	}
 }

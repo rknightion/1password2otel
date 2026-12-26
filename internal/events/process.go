@@ -204,7 +204,9 @@ func (p *Processor) decode(raw json.RawMessage) (*FullEvent, error) {
 				ID:        st.ID,
 				Vault:     st.Vault,
 				VaultItem: st.VaultItem,
-				SignIn:    st.SignIn,
+			}
+			if st.SignIn != nil {
+				t.SignIn = &SignInTarget{Stage: st.SignIn.Stage}
 			}
 			if st.APIAccessToken != nil {
 				t.APIAccessToken = &APIAccessTokenTarget{
@@ -764,6 +766,8 @@ func extractTargetName(t Target, stripPII bool) string {
 		return strings.TrimSpace(t.Report.Name)
 	case t.User != nil && strings.TrimSpace(t.User.Name) != "":
 		return strings.TrimSpace(t.User.Name)
+	case t.Device != nil && strings.TrimSpace(t.Device.Name) != "":
+		return strings.TrimSpace(t.Device.Name)
 	case t.Account != nil && strings.TrimSpace(t.Account.Name) != "":
 		return strings.TrimSpace(t.Account.Name)
 	default:

@@ -34,11 +34,13 @@ type FullActor struct {
 
 // LinkedAccount holds linked-account details observed on oauth-app actors.
 type LinkedAccount struct {
-	Domain string `json:"domain,omitempty"`
-	ID     string `json:"id,omitempty"`
-	Name   string `json:"name,omitempty"`
-	State  string `json:"state,omitempty"`
-	Type   string `json:"type,omitempty"`
+	Domain           string `json:"domain,omitempty"`
+	ID               string `json:"id,omitempty"`
+	Name             string `json:"name,omitempty"`
+	State            string `json:"state,omitempty"`
+	StateDescription string `json:"state_description,omitempty"`
+	Type             string `json:"type,omitempty"`
+	TypeDescription  string `json:"type_description,omitempty"`
 }
 
 // FullContext holds client, device, location, OS, and session context.
@@ -154,6 +156,7 @@ type GroupTarget struct {
 type DeviceTarget struct {
 	ID    string `json:"id,omitempty"`
 	Model string `json:"model,omitempty"`
+	Name  string `json:"name,omitempty"`
 }
 
 // AccountTarget holds target account metadata.
@@ -167,9 +170,11 @@ type AccountTarget struct {
 	TypeDescription  string `json:"type_description,omitempty"`
 }
 
-// SignInTarget holds sign-in stage metadata.
+// SignInTarget holds sign-in stage and firewall rule metadata.
 type SignInTarget struct {
-	Stage string `json:"stage,omitempty"`
+	Stage             string `json:"stage,omitempty"`
+	FirewallRuleType  string `json:"firewall_rule_type,omitempty"`
+	FirewallRuleValue string `json:"firewall_rule_value,omitempty"`
 }
 
 // DelegatedSessionTarget holds delegated session metadata.
@@ -244,9 +249,13 @@ type strictTarget struct {
 	ID             string                `json:"id,omitempty"`
 	Vault          *VaultTarget          `json:"vault,omitempty"`
 	VaultItem      *VaultItemTarget      `json:"vault_item,omitempty"`
-	SignIn         *SignInTarget         `json:"sign_in,omitempty"`
+	SignIn         *strictSignInTarget   `json:"sign_in,omitempty"`
 	APIAccessToken *strictTokenTarget    `json:"api_access_token,omitempty"`
 	ServiceAccount *strictServiceAccount `json:"service_account,omitempty"`
+}
+
+type strictSignInTarget struct {
+	Stage string `json:"stage,omitempty"`
 }
 
 type strictTokenTarget struct {
