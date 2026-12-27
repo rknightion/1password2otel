@@ -6,7 +6,17 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/rknightion/1password2otel/badge)](https://scorecard.dev/viewer/?uri=github.com/rknightion/1password2otel)
 [![Licence: Apache-2.0](https://img.shields.io/github/license/rknightion/1password2otel)](LICENSE)
 
-Standalone static Go poller (`CGO_ENABLED=0`) for the **1Password Business and Enterprise Events API v3** (`GET /v3/accounts/{account}/audit-events`). It authenticates with read-only OAuth 2.0 client credentials (`audit-events.view`), enforces single-instance atomic checkpointing with zero audit payloads stored on local disk, and exports structured audit logs and low-cardinality operational metrics over **OTLP/HTTP protobuf** to Grafana Loki, Prometheus, Grafana Cloud, or any OpenTelemetry collector.
+`1password2otel` collects audit logs from the **1Password Business and Enterprise
+Events API v3** and sends them to your observability or SIEM backend. It runs as a
+single Go binary and authenticates with read-only OAuth 2.0 client credentials
+(`audit-events.view`). It saves its checkpoint on disk and keeps audit payloads out
+of local state.
+
+Configure an **OTLP/HTTP protobuf** endpoint to receive structured logs and
+operational metrics. You can send through an OpenTelemetry Collector or Grafana
+Alloy, or use the OTLP endpoints of your backend for each signal. See the
+[configuration guide](docs/configuration.md#otlp-transport) and the
+[Grafana dashboard and alert rules](docs/observability.md).
 
 Targets Events API v3 only (no legacy v1/v2 bearer-token endpoints) and never reads secret values from 1Password vaults.
 
@@ -18,7 +28,7 @@ flowchart LR
     CAT["Optional metadata catalog (JSON file or 1Password SDK overviews)"] -.->|"item titles, categories, vault names"| POLLER
     POLLER <-->|"flock + atomic checkpoint.json (no payloads)"| STATE["Local state directory"]
     POLLER -->|"OTLP/HTTP protobuf logs"| LOGS["Grafana Loki / OTLP Collector / SIEM"]
-    POLLER -->|"OTLP/HTTP protobuf metrics"| METRICS["Prometheus / Grafana Cloud / OTLP Collector"]
+    POLLER -->|"OTLP/HTTP protobuf metrics"| METRICS["OTLP metrics endpoint / Collector"]
 ```
 
 ## Quick start
