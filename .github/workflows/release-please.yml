@@ -10,12 +10,7 @@ on:
       - ".renovaterc"
       - ".renovaterc.json"
       - ".renovaterc.json5"
-  workflow_dispatch:
-    inputs:
-      confirm:
-        description: "Type 'release-please' to prepare or tag a release PR"
-        required: true
-        type: string
+  workflow_dispatch: {}
 
 permissions: {}
 
@@ -33,16 +28,6 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Verify explicit confirmation
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          CONFIRM: ${{ inputs.confirm }}
-        run: |
-          if [ "$CONFIRM" != "release-please" ]; then
-            echo "::error::Confirmation input must equal 'release-please'"
-            exit 1
-          fi
-
       # The scoped App lets release PRs run CI and published releases trigger Release.
       - name: Mint the release token
         id: bao
