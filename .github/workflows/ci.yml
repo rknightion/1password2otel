@@ -19,7 +19,7 @@ jobs:
   changes:
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/changes.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/changes.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
     with:
       vended-paths: |
         .agents/skills/**
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-go@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
         with:
           scope: test
           save: 'true'
@@ -77,7 +77,7 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.60.0"
-      - uses: rknightion/.github/.github/actions/setup-uv@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-uv@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
       - name: Install zsh for macOS export tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
       - run: uv sync --locked </dev/null
@@ -93,11 +93,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-go@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
         with:
           scope: test
       - name: Check the docs
-        uses: rknightion/.github/.github/actions/docs-check@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+        uses: rknightion/.github/.github/actions/docs-check@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
         with:
           settings-command: go run ./internal/config/listsettings
           settings-pages: configuration.md
@@ -116,7 +116,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-go@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -128,27 +128,27 @@ jobs:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
 
   actionlint:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/actionlint.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
 
   dependency-review:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
 
   zizmor:
     permissions:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
     with:
       enforce: true
 
