@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3](https://github.com/rknightion/1password2otel/compare/v0.4.2...v0.4.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* retain nested target IDs in strict event processing ([#197](https://github.com/rknightion/1password2otel/issues/197)) ([40e3c46](https://github.com/rknightion/1password2otel/commit/40e3c4616206f5a891e854ec9d77ac9e41df6c3c))
+
 ## [0.4.2](https://github.com/rknightion/1password2otel/compare/v0.4.1...v0.4.2) (2026-12-26)
 
 
