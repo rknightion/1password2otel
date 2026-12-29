@@ -1194,6 +1194,62 @@ func TestProcessorV3MissingWireFieldsAndStrictIsolation(t *testing.T) {
 	})
 }
 
+func TestProcessorStrictRetainsNestedTargetIDs(t *testing.T) {
+	proc := NewProcessor(ProcessorConfig{StripPII: true})
+	observed := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	// Use the wrong JSON type for excluded fields so decoding them as strings,
+	// even if they are later redacted, would reject an otherwise usable event.
+	for _, tc := range []struct {
+		name   string
+		target string
+		wantID string
+	}{
+		{
+			name:   "group",
+			target: `{"type":"group","group":{"id":"GROUP_SYNTH_1","name":["CANARY_GROUP_NAME"]}}`,
+			wantID: "GROUP_SYNTH_1",
+		},
+		{
+			name:   "account",
+			target: `{"type":"account","account":{"id":"ACCOUNT_SYNTH_1","name":["CANARY_ACCOUNT_NAME"],"domain":["CANARY_ACCOUNT_DOMAIN"]}}`,
+			wantID: "ACCOUNT_SYNTH_1",
+		},
+		{
+			name:   "oauth-application",
+			target: `{"type":"oauth-application","oauth_application":{"id":"OAUTH_APP_SYNTH_1","name":["CANARY_OAUTH_NAME"]}}`,
+			wantID: "OAUTH_APP_SYNTH_1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := json.RawMessage(fmt.Sprintf(`{
+				"id": "EVT_TARGET_SYNTH_1",
+				"insert_time": "2026-12-26T11:59:05Z",
+				"targets": [%s],
+				"outcome": {"result": "success"}
+			}`, tc.target))
+			dec, err := proc.Process(raw, observed)
+			if err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			if !dec.Admitted || dec.Record == nil {
+				t.Fatalf("expected admitted event, got %+v", dec)
+			}
+			if got := attrMap(dec.Record.Attributes)["onepassword.target.id"]; got != tc.wantID {
+				t.Errorf("onepassword.target.id = %q, want %q", got, tc.wantID)
+			}
+			if strings.Contains(dec.Record.Body, "CANARY_") {
+				t.Error("strict mode leaked a target canary in the log body")
+			}
+			for _, attr := range dec.Record.Attributes {
+				if strings.Contains(attr.Value, "CANARY_") {
+					t.Errorf("strict mode leaked a target canary in %s", attr.Key)
+				}
+			}
+		})
+	}
+}
+
 func collectStructJSONTags(t reflect.Type, parentPath string, out map[string]map[string]struct{}) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
