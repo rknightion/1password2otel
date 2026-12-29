@@ -67,6 +67,8 @@ Every credential uses `*_file` XOR `*_env` (specifying both fails validation). S
 
 ## OTLP transport
 
+Send logs and metrics over OTLP/HTTP protobuf to an OpenTelemetry Collector, Grafana Alloy or a backend's OTLP endpoints. Configure endpoints for both signals; a Prometheus-compatible backend must accept OTLP metrics for direct export.
+
 When `otlp.auth` is set, or an OTLP headers environment variable supplies `Authorization`, the endpoints that receive it must use `https`. Plain `http` is then accepted only for `localhost` and loopback addresses. Without authentication, `http` works with any host, including with other headers such as a tenant ID.
 
 ## Redirects
