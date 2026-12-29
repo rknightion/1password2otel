@@ -3,6 +3,17 @@ name: Docker Security
 on:
   push:
     branches: [main]
+    paths:
+      - 'Dockerfile*'
+      - '**/Dockerfile*'
+      - '**/*.dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/docker-security.yml'
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '**/go.mod'
+      - '**/go.sum'
   schedule:
     - cron: '47 5 * * 2'
   workflow_dispatch:
