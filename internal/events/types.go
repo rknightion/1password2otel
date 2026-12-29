@@ -245,13 +245,16 @@ type strictDiff struct {
 }
 
 type strictTarget struct {
-	Type           string                `json:"type"`
-	ID             string                `json:"id,omitempty"`
-	Vault          *VaultTarget          `json:"vault,omitempty"`
-	VaultItem      *VaultItemTarget      `json:"vault_item,omitempty"`
-	SignIn         *strictSignInTarget   `json:"sign_in,omitempty"`
-	APIAccessToken *strictTokenTarget    `json:"api_access_token,omitempty"`
-	ServiceAccount *strictServiceAccount `json:"service_account,omitempty"`
+	Type             string              `json:"type"`
+	ID               string              `json:"id,omitempty"`
+	Vault            *VaultTarget        `json:"vault,omitempty"`
+	VaultItem        *VaultItemTarget    `json:"vault_item,omitempty"`
+	Group            *strictIDTarget     `json:"group,omitempty"`
+	Account          *strictIDTarget     `json:"account,omitempty"`
+	SignIn           *strictSignInTarget `json:"sign_in,omitempty"`
+	OAuthApplication *strictIDTarget     `json:"oauth_application,omitempty"`
+	APIAccessToken   *strictTokenTarget  `json:"api_access_token,omitempty"`
+	ServiceAccount   *strictIDTarget     `json:"service_account,omitempty"`
 }
 
 type strictSignInTarget struct {
@@ -263,7 +266,7 @@ type strictTokenTarget struct {
 	SubjectType string `json:"subject_type,omitempty"`
 }
 
-type strictServiceAccount struct {
+type strictIDTarget struct {
 	ID string `json:"id,omitempty"`
 }
 
