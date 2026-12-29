@@ -205,8 +205,17 @@ func (p *Processor) decode(raw json.RawMessage) (*FullEvent, error) {
 				Vault:     st.Vault,
 				VaultItem: st.VaultItem,
 			}
+			if st.Group != nil {
+				t.Group = &GroupTarget{ID: st.Group.ID}
+			}
+			if st.Account != nil {
+				t.Account = &AccountTarget{ID: st.Account.ID}
+			}
 			if st.SignIn != nil {
 				t.SignIn = &SignInTarget{Stage: st.SignIn.Stage}
+			}
+			if st.OAuthApplication != nil {
+				t.OAuthApplication = &OAuthAppTarget{ID: st.OAuthApplication.ID}
 			}
 			if st.APIAccessToken != nil {
 				t.APIAccessToken = &APIAccessTokenTarget{
