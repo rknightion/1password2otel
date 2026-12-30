@@ -73,6 +73,7 @@ func TestMainPublication(t *testing.T) {
 export GITHUB_SERVER_URL=synthetic GITHUB_REPOSITORY=example/project GITHUB_ACTOR=fixture
 export GITHUB_OUTPUT=$PWD/output RUNNER_TEMP=$PWD GH_TOKEN=''
 : > "$GITHUB_OUTPUT"
+timeout() { shift; "$@"; }
 docker() { [[ $1 == login ]]; }
 gh() {
   case "$1 $2" in
@@ -97,6 +98,8 @@ published=$1 state=$2
 			t.Fatalf("%s: output %q, %v; want skip=%t", state, output, err, skip)
 		}
 	}
+	check("success", true)
+	push(".release-please-manifest.json")
 	check("success", true)
 	check("missing", false)
 	check("ambiguous", false)
