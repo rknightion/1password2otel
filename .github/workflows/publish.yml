@@ -20,22 +20,70 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
+      attestations: read
+      packages: read
     outputs:
+      skip: ${{ steps.baseline.outputs.skip }}
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: meta
         run: |
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "build_date=$(git show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Check the published main image
+        id: baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The concurrency lock covers this lookup and publication. A pending push
+          # can be replaced, so compare with the signed source of :main, not before.
+          unchanged() {
+            DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/login.XXXXXXXX") || return 1
+            export DOCKER_CONFIG
+            trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+            printf '%s' "$GH_TOKEN" | timeout 30s docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || return 1
+            local certificate revision attempt
+            certificate=$(timeout 90s gh attestation verify "oci://ghcr.io/${GITHUB_REPOSITORY,,}:main" \
+              --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/main \
+              --signer-workflow rknightion/.github/.github/workflows/container-publish.yml \
+              --format json | jq -ce 'select(type == "array" and length == 1)
+                | .[0].verificationResult.signature.certificate') || return 1
+            revision=$(jq -er '.sourceRepositoryDigest' <<< "$certificate") || return 1
+            [[ $revision =~ ^[0-9a-f]{40}$ ]] || return 1
+            attempt=$(jq -er --arg prefix "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/" '
+              .runInvocationURI | select(startswith($prefix)) | ltrimstr($prefix)' <<< "$certificate") || return 1
+            [[ $attempt =~ ^[0-9]+/attempts/[0-9]+$ ]] || return 1
+
+            # The tag and provenance can exist even if a later publication step failed.
+            timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$attempt" | jq -e --arg sha "$revision" '
+              .path == ".github/workflows/publish.yml" and .head_branch == "main" and
+              .head_sha == $sha and (.event == "push" or .event == "workflow_dispatch") and
+              .status == "completed" and .conclusion == "success"' >/dev/null || return 1
+            git merge-base --is-ancestor "$revision" HEAD || return 1
+            # Only exclude known non-inputs. New paths, including build policy, rebuild.
+            git diff --quiet --no-renames "$revision" HEAD -- . \
+              ':(exclude)docs' ':(exclude,glob)*.md' ':(exclude).agents' ':(exclude).claude' \
+              ':(exclude).vended.json' ':(exclude).release-please-manifest.json'
+          }
+          if unchanged; then
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Building: image inputs changed or publication could not be confirmed.'
+          fi
+
   image:
     name: Publish multi-arch container image
     needs: metadata
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && needs.metadata.outputs.skip != 'true'
     permissions:
       contents: write
       packages: write
