@@ -27,8 +27,11 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      # The scoped App lets release PRs run CI and published releases trigger Release.
+      # The scoped App lets release PRs run CI.
       - name: Mint the release token
         id: bao
         uses: rknightion/.github/.github/actions/broker-token@1540ec6a98b6b366780abea2ff407b6bd034b3bd # v1.70.1
@@ -44,3 +47,16 @@ jobs:
           token: ${{ steps.bao.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true' && needs.release-please.outputs.tag_name != ''
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      security-events: write
+    uses: ./.github/workflows/release.yml
+    with:
+      release_tag: ${{ needs.release-please.outputs.tag_name }}
