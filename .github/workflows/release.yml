@@ -7,19 +7,17 @@ on:
       release_tag:
         required: true
         type: string
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Semver release tag to build and publish (e.g. v0.1.0)"
+        description: "Existing draft release tag to build and publish (e.g. v0.1.0)"
         required: true
         type: string
 
 permissions: {}
 
 concurrency:
-  group: release-publish-${{ inputs.release_tag || github.event.release.tag_name }}
+  group: release-publish-${{ inputs.release_tag }}
   cancel-in-progress: false
 
 jobs:
@@ -37,16 +35,10 @@ jobs:
       - name: Validate release tag
         id: resolve
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
-          EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "release" ]; then
-            tag="$EVENT_TAG"
-          else
-            tag="$INPUT_TAG"
-          fi
+          tag="$INPUT_TAG"
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Invalid semver release tag: '$tag'"
             exit 1
@@ -74,6 +66,7 @@ jobs:
     uses: rknightion/.github/.github/workflows/binaries.yml@1540ec6a98b6b366780abea2ff407b6bd034b3bd # v1.70.1
     with:
       release-tag: ${{ needs.metadata.outputs.release_tag }}
+      require-draft: true
       qualify-release-tag: true
       install-cosign: true
       goreleaser-args: "release --clean --skip=docker"
@@ -94,7 +87,9 @@ jobs:
       release-tag: ${{ needs.metadata.outputs.release_tag }}
       checkout-ref: ${{ needs.metadata.outputs.commit }}
       image-licenses: Apache-2.0
-      publish-branch-tags-on-prerelease: false
+      require-draft: true
+      # Stable releases now run from main too. Leave branch tags to Publish.
+      release-only-tags: true
       dockerfile: Dockerfile
       sbom: true
       sign: true
@@ -104,3 +99,14 @@ jobs:
         VERSION=${{ needs.metadata.outputs.release_tag }}
         COMMIT=${{ needs.metadata.outputs.commit }}
         DATE=${{ needs.metadata.outputs.build_date }}
+
+  finalise:
+    needs: [metadata, binaries, publish]
+    if: success() && needs.metadata.outputs.release_tag != ''
+    permissions:
+      contents: write
+    uses: rknightion/.github/.github/workflows/finalise-release.yml@1540ec6a98b6b366780abea2ff407b6bd034b3bd # v1.70.1
+    with:
+      release-tag: ${{ needs.metadata.outputs.release_tag }}
+      publisher-results: ${{ needs.binaries.result }},${{ needs.publish.result }}
+      registry-paths: ghcr.io/${{ github.repository }}
